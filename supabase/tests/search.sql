@@ -1,5 +1,5 @@
 begin;
-select plan(16);
+select plan(20);
 
 insert into auth.users (id, aud, role, email)
 values
@@ -254,6 +254,101 @@ select lives_ok(
        'dropoff', jsonb_build_object('lng', 106.7009, 'lat', 10.7769)
      )) $$,
   'Ops tìm được xe trống'
+);
+
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '00000000-0000-0000-0000-0000000000a0',
+  'role', 'authenticated',
+  'org_ids', json_build_array('00000000-0000-0000-0000-0000000000a1'),
+  'org_roles', json_build_object(
+    '00000000-0000-0000-0000-0000000000a1', json_build_array('shipper_admin')
+  )
+)::text, true);
+
+select lives_ok(
+  $$ select api.create_listing(jsonb_build_object(
+       'shipper_org_id', '00000000-0000-0000-0000-0000000000a1',
+       'pickup_window', tstzrange(now() + interval '1 day', now() + interval '2 days', '[)')::text,
+       'cargo_type', 'trang-a',
+       'weight_kg', 800,
+       'vehicle_type', 'box',
+       'mode', 'ftl',
+       'stops', jsonb_build_array(
+         jsonb_build_object('lng', 107.0511, 'lat', 20.9122, 'province', '22', 'commune', 'Phường Bãi Cháy'),
+         jsonb_build_object('lng', 107.0800, 'lat', 20.9500, 'province', '22', 'commune', 'Phường Hồng Gai')
+       )
+     )) $$,
+  'Tạo đơn trang A'
+);
+
+select lives_ok(
+  $$ select api.create_listing(jsonb_build_object(
+       'shipper_org_id', '00000000-0000-0000-0000-0000000000a1',
+       'pickup_window', tstzrange(now() + interval '1 day', now() + interval '2 days', '[)')::text,
+       'cargo_type', 'trang-b',
+       'weight_kg', 800,
+       'vehicle_type', 'box',
+       'mode', 'ftl',
+       'stops', jsonb_build_array(
+         jsonb_build_object('lng', 107.0511, 'lat', 20.9122, 'province', '22', 'commune', 'Phường Bãi Cháy'),
+         jsonb_build_object('lng', 107.0800, 'lat', 20.9500, 'province', '22', 'commune', 'Phường Hồng Gai')
+       )
+     )) $$,
+  'Tạo đơn trang B'
+);
+
+reset role;
+update listing.listings
+   set created_at = timestamptz '2026-06-01 00:00+00',
+       status = 'open'
+ where cargo_type in ('trang-a', 'trang-b');
+select set_config(
+  'test.page_lo',
+  (select id::text from listing.listings where cargo_type in ('trang-a', 'trang-b') order by id limit 1),
+  true
+);
+select set_config(
+  'test.page_hi',
+  (select id::text from listing.listings where cargo_type in ('trang-a', 'trang-b') order by id desc limit 1),
+  true
+);
+
+set local role authenticated;
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '00000000-0000-0000-0000-0000000000b0',
+  'role', 'authenticated',
+  'org_ids', json_build_array('00000000-0000-0000-0000-0000000000b1'),
+  'org_roles', json_build_object(
+    '00000000-0000-0000-0000-0000000000b1', json_build_array('carrier_admin')
+  )
+)::text, true);
+
+select is(
+  (
+    select hit.id
+    from api.search_listings(jsonb_build_object(
+      'pickup', jsonb_build_object('lng', 107.0511, 'lat', 20.9122),
+      'dropoff', jsonb_build_object('lng', 107.0800, 'lat', 20.9500),
+      'limit', 1,
+      'offset', 0
+    )) as hit
+  ),
+  current_setting('test.page_lo')::uuid,
+  'Trang đầu khi cùng created_at lấy id nhỏ hơn'
+);
+
+select is(
+  (
+    select hit.id
+    from api.search_listings(jsonb_build_object(
+      'pickup', jsonb_build_object('lng', 107.0511, 'lat', 20.9122),
+      'dropoff', jsonb_build_object('lng', 107.0800, 'lat', 20.9500),
+      'limit', 1,
+      'offset', 1
+    )) as hit
+  ),
+  current_setting('test.page_hi')::uuid,
+  'Trang sau không lặp và không mất đơn cùng thời điểm'
 );
 
 select * from finish();

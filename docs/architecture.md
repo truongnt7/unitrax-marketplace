@@ -233,11 +233,11 @@ Trigger trên `outbox.events` đẩy `id` vào hàng đợi pgmq `outbox`. Edge 
 
 ## 11. Tìm kiếm và bản đồ
 
-- **Theo tuyến:** điểm lấy trong bán kính R mét của A và điểm giao trong bán kính R mét của B: `ST_DWithin(pickup_point, :a, :r_m)`. Có chỉ mục GiST trên mọi cột `geography`. R mặc định 30 km, tối đa 200 km. `limit` mặc định 20, tối đa 50, có `offset`. Sắp xếp: số `match_reasons` giảm dần, khoảng cách điểm lấy tăng dần, `created_at` giảm dần.
+- **Theo tuyến:** điểm lấy trong bán kính R mét của A và điểm giao trong bán kính R mét của B: `ST_DWithin(pickup_point, :a, :r_m)`. Có chỉ mục GiST trên mọi cột `geography`. R mặc định 30 km, tối đa 200 km. `limit` mặc định 20, tối đa 50, có `offset`. Sắp xếp: số `match_reasons` giảm dần, khoảng cách điểm lấy tăng dần, `created_at` giảm dần, rồi `id` tăng dần để hai dòng cùng thời điểm không đổi chỗ khi phân trang. Truy vấn tuyến phải dùng chỉ mục GiST và xong trong dưới 300 ms.
 - **Tọa độ trả về:** `api.search_listings` và `api.search_offers` không trả tọa độ gốc. Chúng trả `pickup_province`, `dropoff_province`, `distance_km` và điểm đã `ST_SnapToGrid` 0.05 độ (khoảng 5 km). Không trả `commune`, số điện thoại, email, tên liên hệ.
 - **Khung bản đồ:** lọc `ST_Intersects` với bbox; `api.map_listing_clusters` gộp theo tỉnh. Bbox rộng hơn lãnh thổ Việt Nam mở rộng (khoảng 17° kinh, 18° vĩ, gồm Hoàng Sa và Trường Sa) bị từ chối. Zoom cao hơn trả từng điểm là việc của cổng đã đăng nhập, không nằm trong hàm cụm.
 - **Trang công khai:** đọc `geo.public_counts` (materialized view làm mới 15 phút): `province`, `kind` (`listing|offer`), `count`; ô có `count < 3` không trả.
-- **Xếp hạng:** số `match_reasons` giảm dần, khoảng cách điểm lấy tăng dần, `created_at` giảm dần. Khi đã có `party.trust_scores`, hạng mới nhân thêm điểm uy tín.
+- **Xếp hạng:** số `match_reasons` giảm dần, khoảng cách điểm lấy tăng dần, `created_at` giảm dần, `id` tăng dần. Khi đã có `party.trust_scores`, hạng mới nhân thêm điểm uy tín. Mục tiêu thời gian cho tìm theo tuyến là dưới 300 ms, có chỉ mục GiST.
 
 ## 12. Frontend
 
