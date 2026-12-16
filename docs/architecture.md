@@ -93,7 +93,7 @@ Chỉ schema `api` được thêm vào danh sách *Exposed schemas* của Supaba
 
 Quy ước chung: khóa chính `id uuid default gen_random_uuid()`, có `created_at timestamptz default now()`, `updated_at timestamptz`. Tọa độ dùng `geography(Point, 4326)`. Mã tỉnh dùng `text` theo `geo.provinces`: 34 đơn vị cấp tỉnh, mã hai chữ số của Quyết định 19/2025/QĐ-TTg. `geo.province_aliases.alias_key` là khóa chữ thường, bỏ dấu, bỏ tiền tố "tỉnh"/"thành phố"/"tp". `geo.resolve_province(text)` trả mã.
 
-Địa chỉ một điểm chỉ còn tỉnh và xã/phường (`province`, `commune`). Không lưu số nhà hay tên đường.
+Địa chỉ một điểm có `province`, `commune` và `address_detail`. `commune` và `address_detail` không trả cho bên kia cho đến khi booking đã `confirmed`; lúc đó chỉ lấy qua `api.get_counterparty_contact`.
 
 Policy RLS so doanh nghiệp bằng `in (select org_id from unnest((select party.current_org_ids())) as org_id)`. Không dùng `= any ((select party.current_org_ids()))`, vì Postgres hiểu vế phải là tập một cột kiểu `uuid[]`.
 
@@ -107,16 +107,18 @@ Policy RLS so doanh nghiệp bằng `in (select org_id from unnest((select party
 
 ### listing
 - `listings`: `shipper_org_id`, `pickup_point geography`, `pickup_province text`, `dropoff_point geography`, `dropoff_province text`, `pickup_window tstzrange`, `cargo_type`, `weight_kg int`, `requires_temp boolean`, `temp_min_c`, `temp_max_c`, `vehicle_type`, `mode` (`ftl|ltl|multi_drop`), `target_price_vnd bigint` (nullable), `status`, `expires_at`. `api.create_listing` lấy điểm lấy từ stop `seq = 1` và điểm giao từ stop `seq` lớn nhất.
-- `listing_stops`: `listing_id`, `seq int`, `point geography`, `province`, `commune` (xã/phường, **ẩn với bên kia đến khi có booking**).
+- `listing_stops`: `listing_id`, `seq int`, `point geography`, `province`, `commune`, `address_detail` (xã/phường và chi tiết địa chỉ, **ẩn với bên kia đến khi booking đã `confirmed`**).
 
 ### capacity
 - `offers`: `carrier_org_id`, `vehicle_id`, `available_point geography`, `available_province`, `available_from timestamptz`, `heading_province` (nullable), `source` (`manual|os`), `status` (`open|matched|expired|withdrawn`). `heading_province` không loại kết quả tìm kiếm; khớp mã tỉnh điểm B thì thêm `heading_match` và xếp cao hơn.
 
 ### quote
-- `quotes`: `listing_id`, `carrier_org_id`, `vehicle_id` (nullable), `price_vnd bigint`, `suggested_price_vnd bigint` (nullable), `valid_until`, `note`, `status`.
+- `quotes`: `listing_id`, `carrier_org_id`, `vehicle_id` (nullable), `price_vnd bigint` (> 0), `suggested_price_vnd bigint` (nullable), `valid_until`, `note`, `status` (`submitted|accepted|rejected|withdrawn|expired`). Một nhà xe chỉ có một dòng `submitted` trên một đơn. Nhà xe chỉ đọc giá của mình; chủ hàng đọc giá trên đơn của mình. `api.submit_quote` có `p_carrier_org_id` tùy chọn; người gọi có nhiều doanh nghiệp nhà xe mà không truyền thì `P0001` `org_required`. Xe có `docs_valid_until < current_date` thì `P0001` `vehicle_docs_expired`. Báo lại thì báo giá `submitted` cũ chuyển `withdrawn`.
 
 ### booking
-- `bookings`: `listing_id`, `quote_id`, `shipper_org_id`, `carrier_org_id`, `payer_org_id`, `price_vnd bigint`, `status`, `contract_path text`, `contract_sha256 text`, `shipper_confirmed_at`, `carrier_confirmed_at`.
+- `bookings`: `listing_id`, `quote_id`, `shipper_org_id`, `carrier_org_id`, `payer_org_id` (mặc định là chủ hàng), `price_vnd bigint`, `status`, `contract_path text` (nullable, file PDF để sau), `contract_snapshot jsonb`, `contract_sha256 text`, `shipper_confirmed_at`, `carrier_confirmed_at`.
+- `contract_snapshot` chốt lúc chấp nhận báo giá, `snapshot_version` = `1`, `terms_version` = `'1'`, tên và mã số thuế của chủ hàng và nhà xe, giá và nội dung đơn. Không gồm `commune`, `address_detail`, điện thoại hay email. `contract_sha256` là hex SHA-256 của `convert_to(contract_snapshot::text, 'UTF8')`. Postgres chuẩn hóa `jsonb` khi lưu (thứ tự khóa ổn định), nên hash tính trên bản `::text` của giá trị jsonb đã lưu, không sắp khóa bằng tay.
+- `confirmation_codes`: `booking_id`, `side` (`shipper|carrier`), `code_hash`, `expires_at`, `attempts` (tối đa 5), `resend_count` (tối đa 3). Mã 6 số không lưu dạng chữ. `code_hash` là bcrypt `crypt(code, gen_salt('bf'))`, kiểm bằng `crypt(input, code_hash) = code_hash`. `booking.issue_otp` (chỉ `service_role`) sinh mã, vô hiệu mã cũ của phía đó, lưu hash và trả mã. Hết hạn sau 10 phút kể từ lúc phát. Lần nhập sai được ghi ở một phiên riêng (`dblink`) rồi RPC mới ném `P0001`, nên hủy giao dịch không xóa số lần thử. `api.resend_booking_otp` chỉ gửi lại phía của người gọi, tối đa 3 lần, đặt `attempts = 0`.
 
 ### trip
 - `trips`: `booking_id`, `vehicle_id`, `driver_id`, `status`, `started_at`, `completed_at`.
@@ -146,7 +148,9 @@ Chuyển trạng thái **chỉ** qua RPC ở mục 8. Hàm phải từ chối m�
 ```
 listing : draft → open → booked → closed
                    open → expired | cancelled
+                   booked → open          khi hủy booking pending_confirm hoặc job 24 giờ
 quote   : submitted → accepted | rejected | withdrawn | expired
+          accepted → withdrawn           khi booking pending_confirm bị hủy hoặc hết 24 giờ
 booking : pending_confirm → confirmed → in_progress → delivered → settled
           pending_confirm → cancelled
           delivered → disputed → settled
@@ -154,9 +158,11 @@ trip    : assigned → en_route_pickup → loading → in_transit → delivered 
 epod    : submitted → confirmed | auto_confirmed (sau 48 giờ) | disputed
 ```
 
+Hủy bằng `api.cancel_booking` hoặc job giờ đều ghi outbox `listing.reopened` khi đơn thực sự từ `booked` về `open`.
+
 ## 8. Danh mục RPC (schema `api`)
 
-Đặt tên `api.<động_từ>_<đối_tượng>`. Mỗi hàm: kiểm vai trò từ JWT, kiểm doanh nghiệp, kiểm trạng thái hợp lệ, ghi outbox.
+Đặt tên `api.<động_từ>_<đối_tượng>`. Mỗi hàm: kiểm vai trò từ JWT, kiểm doanh nghiệp, kiểm trạng thái hợp lệ, ghi outbox. Hàm báo giá và đặt chỗ khóa theo thứ tự đơn → báo giá → booking.
 
 | Hàm | Ai gọi | Việc |
 |---|---|---|
@@ -166,9 +172,12 @@ epod    : submitted → confirmed | auto_confirmed (sau 48 giờ) | disputed
 | `api.map_listing_clusters(bbox, zoom, filters)` | mọi người đã đăng nhập | số đơn gộp theo tỉnh trong khung bản đồ |
 | `api.create_offer(payload jsonb)` | carrier_admin, dispatcher | đăng xe trống; giấy tờ hết hạn thì `P0001` |
 | `api.search_offers(filters jsonb)` | shipper_admin, shipper_member, ops | tìm xe theo tuyến; không trả tọa độ gốc hay liên hệ |
-| `api.submit_quote(listing_id, price_vnd, vehicle_id, valid_until, note)` | carrier_admin, dispatcher | báo giá |
-| `api.accept_quote(quote_id)` | shipper_admin | tạo booking `pending_confirm`, các quote khác `rejected` |
-| `api.confirm_booking(booking_id, otp)` | shipper_admin, carrier_admin | xác nhận OTP; đủ hai bên thì `confirmed` |
+| `api.submit_quote(listing_id, price_vnd, vehicle_id, valid_until, note, carrier_org_id default null)` | carrier_admin, dispatcher | báo giá; nhiều doanh nghiệp mà không truyền `carrier_org_id` thì `P0001` `org_required` |
+| `api.withdraw_quote(quote_id)` | carrier_admin, dispatcher | `submitted → withdrawn` |
+| `api.accept_quote(quote_id)` | shipper_admin | khóa đơn; `open → booked`; báo giá được chọn `accepted`, báo giá `submitted` khác `rejected`; booking `pending_confirm`; phát `booking.otp_requested` cho hai phía |
+| `api.confirm_booking(booking_id, otp)` | shipper_admin, carrier_admin | mỗi bên xác nhận phía mình; đủ hai bên thì `confirmed` và một sự kiện `booking.confirmed` |
+| `api.resend_booking_otp(booking_id)` | shipper_admin, carrier_admin | gửi lại OTP phía mình, tối đa 3 lần; quá thì `P0001` `otp_resend_limit` |
+| `api.cancel_booking(booking_id)` | shipper_admin, carrier_admin | chỉ `pending_confirm`; booking `cancelled`, đơn `booked → open`, báo giá `accepted → withdrawn`, outbox `listing.reopened` |
 | `api.start_trip(booking_id, vehicle_id, driver_id)` | carrier_admin, dispatcher | tạo trip `assigned` |
 | `api.update_trip_status(trip_id, status)` | driver, dispatcher | chuyển trạng thái chuyến |
 | `api.record_position(trip_id, lat, lng, speed_kmh, recorded_at)` | driver | ghi vị trí từ PWA |
@@ -176,9 +185,12 @@ epod    : submitted → confirmed | auto_confirmed (sau 48 giờ) | disputed
 | `api.confirm_epod(epod_id)` | shipper_admin | xác nhận ePOD, gọi `ledger.post_delivery` |
 | `api.open_dispute(trip_id, reason)` | shipper_admin, carrier_admin | mở khiếu nại |
 | `api.submit_review(trip_id, stars, comment)` | shipper_admin, carrier_admin | đánh giá sau ePOD |
-| `api.get_counterparty_contact(booking_id)` | bên trong booking | trả liên hệ nếu booking ≥ `confirmed` |
+| `api.get_counterparty_contact(booking_id)` | bên trong booking | trả liên hệ và `address_detail` từng điểm dừng nếu booking ≥ `confirmed` |
 
 Hàm nội bộ (không expose, chỉ gọi từ hàm khác hoặc Edge Function):
+- `booking.issue_otp(booking_id, side)`: chỉ `service_role`. Sinh mã 6 số, vô hiệu mã cũ của phía đó, lưu bcrypt, trả mã. Không ghi mã vào outbox.
+- `booking.run_hourly()`: báo giá `submitted` quá `valid_until` → `expired`; booking `pending_confirm` quá 24 giờ kể từ `created_at` → `cancelled` và đơn về `open`.
+- `quote.expire_submitted()`: phần hết hạn báo giá của job giờ.
 - `ledger.post_entry(booking_id, kind, memo, postings jsonb)`: kiểm cân, ghi bút toán.
 - `ledger.post_delivery(booking_id)`: ghi phải thu chủ hàng, phải trả nhà xe khi ePOD được xác nhận.
 - `party.recompute_trust_score(organization_id)`.
@@ -192,7 +204,7 @@ Hàm nội bộ (không expose, chỉ gọi từ hàm khác hoặc Edge Function
   - `party.has_role(org_id uuid, roles text[]) returns boolean`
   - `party.is_ops() returns boolean` (ops, finance, super_admin)
 - **Mẫu policy:** đọc khi doanh nghiệp nằm trong `unnest((select party.current_org_ids()))` hoặc `party.is_ops()`. Ghi trực tiếp từ client chỉ cho phép ở bảng không nhạy cảm (ví dụ hồ sơ xe ở trạng thái nháp); mọi thứ khác đi qua RPC.
-- **Liên hệ:** `party.organization_contacts` và `listing.listing_stops.commune` không có policy đọc cho bên kia; chỉ lấy được qua `api.get_counterparty_contact`.
+- **Liên hệ:** `party.organization_contacts`, `listing.listing_stops.commune` và `listing.listing_stops.address_detail` không có policy đọc cho bên kia; chỉ lấy được qua `api.get_counterparty_contact` khi booking đã `confirmed` trở lên.
 - **Storage:** bucket `epod`, `contracts`, `kyc` đều riêng tư; đường dẫn bắt đầu bằng `<organization_id>/...`; policy trên `storage.objects` kiểm tiền tố đó. Trả file bằng signed URL có hạn.
 - **Kiểm thử bắt buộc (pgTAP, `supabase/tests/`):** với mỗi bảng, người của doanh nghiệp A không đọc và không ghi được dữ liệu doanh nghiệp B; người chưa có booking không đọc được liên hệ.
 
@@ -205,7 +217,9 @@ Hàm nội bộ (không expose, chỉ gọi từ hàm khác hoặc Edge Function
 | `listing.published` | đơn mở | `matching` |
 | `offer.published` | xe trống mới (tay hoặc từ OS) | `matching` |
 | `quote.submitted` | có báo giá | `notify-zalo` |
+| `booking.otp_requested` | chấp nhận báo giá, hoặc gửi lại OTP | `notify-zalo` gọi `booking.issue_otp`. Payload chỉ `booking_id` và `side`, không có mã |
 | `booking.confirmed` | hai bên xác nhận | `notify-zalo`, `os-connector` (đẩy đơn về OS) |
+| `listing.reopened` | hủy hoặc hết hạn `pending_confirm` đưa đơn `booked` về `open` | `matching` |
 | `trip.status_changed` | đổi trạng thái chuyến | `notify-zalo` |
 | `epod.submitted` | tài xế gửi ePOD | `notify-zalo` |
 | `epod.confirmed` | ePOD được xác nhận | ghi sổ (đã làm trong RPC), `notify-zalo` |
@@ -228,7 +242,7 @@ Trigger trên `outbox.events` đẩy `id` vào hàng đợi pgmq `outbox`. Edge 
 |---|---|
 | mỗi 5 phút | ePOD `submitted` quá 48 giờ, không khiếu nại → `auto_confirmed` |
 | mỗi 15 phút | `geo.refresh_public_counts()` cho trang công khai |
-| mỗi giờ | đơn quá `expires_at` → `expired`; báo giá quá hạn → `expired` |
+| mỗi giờ | báo giá `submitted` quá `valid_until` → `expired`; booking `pending_confirm` quá 24 giờ → `cancelled`, báo giá `accepted` → `withdrawn`, đơn `booked` → `open`, outbox `listing.reopened`. Đơn quá `expires_at` → `expired` vẫn thuộc lịch giờ này khi có hàm hết hạn đơn |
 | 02:00 hằng ngày | tính lại điểm uy tín; xóa phân vùng `trip.positions` quá 90 ngày |
 
 ## 11. Tìm kiếm và bản đồ
