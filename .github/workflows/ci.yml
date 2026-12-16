@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install Supabase CLI
+        run: |
+          curl -fsSL -o supabase.tar.gz \
+            https://github.com/supabase/cli/releases/download/v3.6.0/supabase_linux_amd64.tar.gz
+          tar -xzf supabase.tar.gz
+          sudo install -m 755 supabase /usr/local/bin/supabase
+          supabase --version
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Start local database
+        run: supabase start --exclude studio,realtime,storage-api,imgproxy,edge-runtime,logflare,vector,mailpit
+
+      - name: Database tests
+        run: supabase test db
