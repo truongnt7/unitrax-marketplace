@@ -1,0 +1,33 @@
+/* Design tokens UNITRAX — theo bản thiết kế Website Marketplace */
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap');
+
+:root {
+  --ux-font: 'Be Vietnam Pro', system-ui, sans-serif;
+
+  /* Thương hiệu */
+  --ux-navy-900: #0B1B30;
+  --ux-navy-800: #0F294A;
+  --ux-orange-500: #F97316;
+  --ux-orange-700: #C2410C;   /* nút chính, chữ trắng đạt tương phản */
+  --ux-orange-50: #FFF4ED;
+  --ux-cold-700: #0E7090;     /* hàng lạnh */
+
+  /* Chữ và viền */
+  --ux-text: #101828;
+  --ux-text-2: #475467;
+  --ux-text-3: #667085;
+  --ux-border: #EAECF0;
+  --ux-input-border: #D0D5DD;
+  --ux-bg: #F9FAFB;
+
+  /* Trạng thái */
+  --ux-success: #067647;
+  --ux-danger: #B42318;
+  --ux-info: #175CD3;
+
+  /* Hình khối */
+  --ux-radius-sm: 8px;
+  --ux-radius-md: 10px;
+  --ux-radius-lg: 16px;
+  --ux-shadow-card: 0 1px 2px rgba(16, 24, 40, .04);
+}

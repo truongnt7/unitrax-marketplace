@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.output/
+.vinxi/
+.tanstack/
+.turbo/
+*.log
+.DS_Store
+
+# Bí mật: không bao giờ commit
+.env
+.env.*
+!.env.example
+supabase/.temp/
+supabase/.branches/
