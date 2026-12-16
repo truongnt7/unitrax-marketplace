@@ -91,22 +91,26 @@ Chỉ schema `api` được thêm vào danh sách *Exposed schemas* của Supaba
 
 ## 6. Mô hình dữ liệu MVP
 
-Quy ước chung: khóa chính `id uuid default gen_random_uuid()`, có `created_at timestamptz default now()`, `updated_at timestamptz`. Tọa độ dùng `geography(Point, 4326)`. Mã tỉnh dùng `text` theo danh mục `geo.provinces`.
+Quy ước chung: khóa chính `id uuid default gen_random_uuid()`, có `created_at timestamptz default now()`, `updated_at timestamptz`. Tọa độ dùng `geography(Point, 4326)`. Mã tỉnh dùng `text` theo `geo.provinces`: 34 đơn vị cấp tỉnh, mã hai chữ số của Quyết định 19/2025/QĐ-TTg. `geo.province_aliases.alias_key` là khóa chữ thường, bỏ dấu, bỏ tiền tố "tỉnh"/"thành phố"/"tp". `geo.resolve_province(text)` trả mã.
+
+Địa chỉ một điểm chỉ còn tỉnh và xã/phường (`province`, `commune`). Không lưu số nhà hay tên đường.
+
+Policy RLS so doanh nghiệp bằng `in (select org_id from unnest((select party.current_org_ids())) as org_id)`. Không dùng `= any ((select party.current_org_ids()))`, vì Postgres hiểu vế phải là tập một cột kiểu `uuid[]`.
 
 ### party
 - `organizations`: `tax_code` (unique), `name`, `roles text[]` (`shipper`, `carrier`, `warehouse`, `garage`), `kyb_status` (`pending|verified|rejected|expired`), `os_tenant_id` (nullable, liên kết UNITRAX OS).
 - `organization_contacts`: `organization_id`, `contact_name`, `phone`, `email`. **Bảng riêng để áp quy tắc ẩn liên hệ.**
 - `memberships`: `user_id → auth.users`, `organization_id`, `role` (xem `ROLES` trong `packages/shared`), unique (`user_id`, `organization_id`).
-- `vehicles`: `organization_id`, `plate_no`, `vehicle_type` (`container_20|container_40|box|tarp|reefer|dump|special`), `capacity_kg`, `temp_min_c`, `temp_max_c`, `docs_valid_until date`, `os_vehicle_id`.
+- `vehicles`: `organization_id`, `plate_no`, `vehicle_type` (`container_20|container_40|box|tarp|reefer|dump|special`), `capacity_kg`, `temp_min_c`, `temp_max_c`, `docs_valid_until date`, `os_vehicle_id`. `api.create_offer` từ chối xe có `docs_valid_until < current_date` bằng `P0001` và thông điệp `vehicle_docs_expired`.
 - `drivers`: `organization_id`, `user_id` (nullable), `full_name`, `license_valid_until date`.
 - `trust_scores`: `organization_id`, `score numeric(4,1)`, `on_time_rate`, `cancel_rate`, `computed_at`.
 
 ### listing
-- `listings`: `shipper_org_id`, `pickup_point geography`, `pickup_province text`, `dropoff_point geography`, `dropoff_province text`, `pickup_window tstzrange`, `cargo_type`, `weight_kg int`, `requires_temp boolean`, `temp_min_c`, `temp_max_c`, `vehicle_type`, `mode` (`ftl|ltl|multi_drop`), `target_price_vnd bigint` (nullable), `status`, `expires_at`.
-- `listing_stops`: `listing_id`, `seq int`, `point geography`, `province`, `address_detail` (**ẩn đến khi có booking**).
+- `listings`: `shipper_org_id`, `pickup_point geography`, `pickup_province text`, `dropoff_point geography`, `dropoff_province text`, `pickup_window tstzrange`, `cargo_type`, `weight_kg int`, `requires_temp boolean`, `temp_min_c`, `temp_max_c`, `vehicle_type`, `mode` (`ftl|ltl|multi_drop`), `target_price_vnd bigint` (nullable), `status`, `expires_at`. `api.create_listing` lấy điểm lấy từ stop `seq = 1` và điểm giao từ stop `seq` lớn nhất.
+- `listing_stops`: `listing_id`, `seq int`, `point geography`, `province`, `commune` (xã/phường, **ẩn với bên kia đến khi có booking**).
 
 ### capacity
-- `offers`: `carrier_org_id`, `vehicle_id`, `available_point geography`, `available_province`, `available_from timestamptz`, `heading_province` (nullable), `source` (`manual|os`), `status` (`open|matched|expired|withdrawn`).
+- `offers`: `carrier_org_id`, `vehicle_id`, `available_point geography`, `available_province`, `available_from timestamptz`, `heading_province` (nullable), `source` (`manual|os`), `status` (`open|matched|expired|withdrawn`). `heading_province` không loại kết quả tìm kiếm; khớp mã tỉnh điểm B thì thêm `heading_match` và xếp cao hơn.
 
 ### quote
 - `quotes`: `listing_id`, `carrier_org_id`, `vehicle_id` (nullable), `price_vnd bigint`, `suggested_price_vnd bigint` (nullable), `valid_until`, `note`, `status`.
@@ -158,10 +162,10 @@ epod    : submitted → confirmed | auto_confirmed (sau 48 giờ) | disputed
 |---|---|---|
 | `api.create_listing(payload jsonb)` | shipper_admin, shipper_member | tạo đơn ở `draft` |
 | `api.publish_listing(listing_id)` | shipper_admin, shipper_member | `draft → open`, phát `listing.published` |
-| `api.search_listings(filters jsonb)` | carrier_*, dispatcher | tìm theo tuyến, trả về không kèm liên hệ |
+| `api.search_listings(filters jsonb)` | carrier_admin, dispatcher, ops | tìm theo tuyến; không trả tọa độ gốc hay liên hệ |
 | `api.map_listing_clusters(bbox, zoom, filters)` | mọi người đã đăng nhập | số đơn gộp theo tỉnh trong khung bản đồ |
-| `api.create_offer(payload jsonb)` | carrier_admin, dispatcher | đăng xe trống |
-| `api.search_offers(filters jsonb)` | shipper_* | tìm xe theo tuyến |
+| `api.create_offer(payload jsonb)` | carrier_admin, dispatcher | đăng xe trống; giấy tờ hết hạn thì `P0001` |
+| `api.search_offers(filters jsonb)` | shipper_admin, shipper_member, ops | tìm xe theo tuyến; không trả tọa độ gốc hay liên hệ |
 | `api.submit_quote(listing_id, price_vnd, vehicle_id, valid_until, note)` | carrier_admin, dispatcher | báo giá |
 | `api.accept_quote(quote_id)` | shipper_admin | tạo booking `pending_confirm`, các quote khác `rejected` |
 | `api.confirm_booking(booking_id, otp)` | shipper_admin, carrier_admin | xác nhận OTP; đủ hai bên thì `confirmed` |
@@ -187,8 +191,8 @@ Hàm nội bộ (không expose, chỉ gọi từ hàm khác hoặc Edge Function
   - `party.current_org_ids() returns uuid[]`
   - `party.has_role(org_id uuid, roles text[]) returns boolean`
   - `party.is_ops() returns boolean` (ops, finance, super_admin)
-- **Mẫu policy:** đọc khi `organization_id = any(party.current_org_ids())` hoặc `party.is_ops()`. Ghi trực tiếp từ client chỉ cho phép ở bảng không nhạy cảm (ví dụ hồ sơ xe ở trạng thái nháp); mọi thứ khác đi qua RPC.
-- **Liên hệ:** `party.organization_contacts` và `listing.listing_stops.address_detail` không có policy đọc cho bên kia; chỉ lấy được qua `api.get_counterparty_contact`.
+- **Mẫu policy:** đọc khi doanh nghiệp nằm trong `unnest((select party.current_org_ids()))` hoặc `party.is_ops()`. Ghi trực tiếp từ client chỉ cho phép ở bảng không nhạy cảm (ví dụ hồ sơ xe ở trạng thái nháp); mọi thứ khác đi qua RPC.
+- **Liên hệ:** `party.organization_contacts` và `listing.listing_stops.commune` không có policy đọc cho bên kia; chỉ lấy được qua `api.get_counterparty_contact`.
 - **Storage:** bucket `epod`, `contracts`, `kyc` đều riêng tư; đường dẫn bắt đầu bằng `<organization_id>/...`; policy trên `storage.objects` kiểm tiền tố đó. Trả file bằng signed URL có hạn.
 - **Kiểm thử bắt buộc (pgTAP, `supabase/tests/`):** với mỗi bảng, người của doanh nghiệp A không đọc và không ghi được dữ liệu doanh nghiệp B; người chưa có booking không đọc được liên hệ.
 
@@ -229,10 +233,11 @@ Trigger trên `outbox.events` đẩy `id` vào hàng đợi pgmq `outbox`. Edge 
 
 ## 11. Tìm kiếm và bản đồ
 
-- **Theo tuyến:** điểm lấy trong bán kính R km của A và điểm giao trong bán kính R km của B: `ST_DWithin(pickup_point, :a, :r_m)`. Có chỉ mục GiST trên mọi cột `geography`.
-- **Khung bản đồ:** lọc `ST_Intersects` với bbox; zoom ≤ 7 gộp theo `province`, zoom cao hơn trả từng điểm (chỉ trong cổng đã đăng nhập).
+- **Theo tuyến:** điểm lấy trong bán kính R mét của A và điểm giao trong bán kính R mét của B: `ST_DWithin(pickup_point, :a, :r_m)`. Có chỉ mục GiST trên mọi cột `geography`. R mặc định 30 km, tối đa 200 km. `limit` mặc định 20, tối đa 50, có `offset`. Sắp xếp: số `match_reasons` giảm dần, khoảng cách điểm lấy tăng dần, `created_at` giảm dần.
+- **Tọa độ trả về:** `api.search_listings` và `api.search_offers` không trả tọa độ gốc. Chúng trả `pickup_province`, `dropoff_province`, `distance_km` và điểm đã `ST_SnapToGrid` 0.05 độ (khoảng 5 km). Không trả `commune`, số điện thoại, email, tên liên hệ.
+- **Khung bản đồ:** lọc `ST_Intersects` với bbox; `api.map_listing_clusters` gộp theo tỉnh. Bbox rộng hơn lãnh thổ Việt Nam mở rộng (khoảng 17° kinh, 18° vĩ, gồm Hoàng Sa và Trường Sa) bị từ chối. Zoom cao hơn trả từng điểm là việc của cổng đã đăng nhập, không nằm trong hàm cụm.
 - **Trang công khai:** đọc `geo.public_counts` (materialized view làm mới 15 phút): `province`, `kind` (`listing|offer`), `count`; ô có `count < 3` không trả.
-- **Xếp hạng mặc định:** điểm khớp × điểm uy tín. Mỗi kết quả trả kèm `match_reasons text[]`.
+- **Xếp hạng:** số `match_reasons` giảm dần, khoảng cách điểm lấy tăng dần, `created_at` giảm dần. Khi đã có `party.trust_scores`, hạng mới nhân thêm điểm uy tín.
 
 ## 12. Frontend
 

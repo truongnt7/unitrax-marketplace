@@ -11,7 +11,51 @@ export type Database = {
             [_ in never]: never
           }
           Functions: {
-            [_ in never]: never
+            "caller_has_any_role":
+{ Args: { "p_roles": (string)[] }; Returns: boolean
+                           },
+"create_listing":
+{ Args: { "p_payload": Json }; Returns: unknown
+                          SetofOptions: {
+        from: "*"
+        to: "listings"
+        isOneToOne: true
+        isSetofReturn: false
+      } },
+"create_offer":
+{ Args: { "p_payload": Json }; Returns: unknown
+                          SetofOptions: {
+        from: "*"
+        to: "offers"
+        isOneToOne: true
+        isSetofReturn: false
+      } },
+"map_listing_clusters":
+{ Args: { "p_bbox": Json,"p_filters": Json,"p_zoom": number }; Returns: {
+              "count": number,"province": string
+            }[]
+                           },
+"publish_listing":
+{ Args: { "p_listing_id": string }; Returns: unknown
+                          SetofOptions: {
+        from: "*"
+        to: "listings"
+        isOneToOne: true
+        isSetofReturn: false
+      } },
+"search_listings":
+{ Args: { "p_filters": Json }; Returns: {
+              "created_at": string,"distance_km": number,"dropoff_province": string,"dropoff_snapped": unknown,"id": string,"match_reasons": (string)[],"mode": string,"pickup_province": string,"pickup_snapped": unknown,"vehicle_type": string,"weight_kg": number
+            }[]
+                           },
+"search_offers":
+{ Args: { "p_filters": Json }; Returns: {
+              "created_at": string,"distance_km": number,"dropoff_province": string,"dropoff_snapped": unknown,"id": string,"match_reasons": (string)[],"mode": string,"pickup_province": string,"pickup_snapped": unknown,"vehicle_type": string,"weight_kg": number
+            }[]
+                           },
+"snap_point":
+{ Args: { "p_point": unknown }; Returns: unknown
+                           }
           }
           Enums: {
             [_ in never]: never
