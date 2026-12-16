@@ -19,22 +19,28 @@ Bọc hàm trong `(select ...)` để Postgres chỉ tính một lần mỗi tru
 create policy "members read own listings"
   on listing.listings for select to authenticated
   using (
-    shipper_org_id = any ((select party.current_org_ids()))
-    or (select party.is_ops())
+    (select party.is_ops())
+    or shipper_org_id in (
+      select org_id from unnest((select party.current_org_ids())) as org_id
+    )
   );
 ```
 
-- Mỗi bảng có policy riêng cho `select`, `insert`, `update`, `delete`; thao tác nào client không được làm thì **không tạo policy** cho thao tác đó.
-- Không bao giờ dùng `using (true)` cho `authenticated` trên bảng nghiệp vụ.
-- Vai trò `anon` chỉ đọc được view công khai `api.public_*` (số đếm đã gộp).
+`= any ((select party.current_org_ids()))` không dùng được: subquery trả một giá trị `uuid[]`, Postgres không so nó với `uuid`.
 
-## Ẩn liên hệ
-`party.organization_contacts` và `listing.listing_stops.address_detail` không có policy đọc cho bên kia. Chỉ lấy qua `api.get_counterparty_contact(booking_id)`, hàm này kiểm booking đã `confirmed` trở lên.
+- Mỗi bảng có policy riêng cho `select`, `insert`, `update`, `delete`; thao tác nào client không được làm thì **không tạo policy** cho thao tác đó.
+- Không dùng `using (true)` trên bảng nghiệp vụ. Danh mục `geo.provinces` và `geo.province_aliases` là ngoại lệ vì không có dòng theo doanh nghiệp.
+- Vai trò `anon` chỉ đọc danh mục tỉnh và view công khai `api.public_*` (số đếm đã gộp).
+
+## Ẩn liên hệ và tọa độ
+Địa chỉ điểm dừng chỉ có tỉnh và `commune` (xã/phường), không có số nhà. `party.organization_contacts` và `listing.listing_stops.commune` không có policy đọc cho bên kia. Chỉ lấy qua `api.get_counterparty_contact(booking_id)`, hàm này kiểm booking đã `confirmed` trở lên.
+
+`api.search_listings` và `api.search_offers` không trả tọa độ gốc, `commune`, số điện thoại, email hay tên liên hệ. Điểm trên bản đồ là `ST_SnapToGrid` 0.05 độ.
 
 ## Storage
 - Bucket `epod`, `contracts`, `kyc`: riêng tư.
 - Đường dẫn file: `<organization_id>/<entity>/<uuid>.<ext>`.
-- Policy trên `storage.objects` kiểm `(storage.foldername(name))[1]::uuid = any ((select party.current_org_ids()))`.
+- Policy trên `storage.objects` kiểm tiền tố thư mục bằng `unnest((select party.current_org_ids()))`, cùng dạng policy ở trên.
 - Trả file bằng signed URL, hạn tối đa 10 phút.
 - Lưu `sha256` của file vào DB khi ghi ePOD và hợp đồng.
 
