@@ -2,6 +2,9 @@
   "name": "unitrax-marketplace",
   "private": true,
   "engines": { "node": ">=20" },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild", "lightningcss"]
+  },
   "scripts": {
     "dev": "pnpm --filter web dev",
     "build": "pnpm -r build",
