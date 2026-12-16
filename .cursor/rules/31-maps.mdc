@@ -1,0 +1,16 @@
+---
+description: Quy tắc bản đồ (MapLibre, nhà cung cấp bản đồ, quyền riêng tư vị trí)
+globs: apps/web/**/*map*/**, apps/web/**/*Map*, supabase/functions/map-proxy/**
+alwaysApply: false
+---
+# Bản đồ
+
+- Dùng MapLibre GL. Không dùng Google Maps hay Mapbox SDK.
+- Nền bản đồ, tìm đường, tra địa chỉ đi qua Edge Function `map-proxy`. Client không giữ khóa API.
+- Bản đồ phải thể hiện quần đảo Hoàng Sa và Trường Sa thuộc Việt Nam.
+- Chế độ "Danh sách | Bản đồ": bản đồ và danh sách dùng chung bộ lọc trong URL search params.
+- Zoom ≤ 7: hiện cụm theo tỉnh (từ `api.map_*_clusters`). Zoom cao hơn: hiện điểm, chỉ trong cổng đã đăng nhập.
+- Nút "Tìm trong khu vực này" gửi bbox hiện tại; không tự tìm lại mỗi lần kéo bản đồ.
+- Trang công khai chỉ hiện số đếm gộp theo tỉnh (`api.public_*`): không tọa độ thật, không biển số.
+- Vị trí xe chính xác chỉ hiện cho: chủ hàng của chuyến (trong thời gian chuyến), nhà xe sở hữu xe, ops.
+- Trên điện thoại: bản đồ ở trên (cao ~480px), danh sách ở dưới; thẻ popup chỉ dùng trên màn rộng.

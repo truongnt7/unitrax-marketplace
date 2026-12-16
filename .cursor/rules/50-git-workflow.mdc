@@ -1,0 +1,16 @@
+---
+description: Quy ước commit, nhánh và khi nào dừng để hỏi
+alwaysApply: false
+---
+# Git và quy trình
+
+- Commit theo Conventional Commits, phạm vi là module: `feat(listing): …`, `fix(rls): …`, `test(ledger): …`, `chore(repo): …`.
+- Một commit một thay đổi có nghĩa; migration và test của nó đi cùng commit.
+- Nhánh: `feat/<module>-<viec>`; merge vào `main` qua pull request khi CI xanh.
+- CI (GitHub Actions) chạy: lint, typecheck, `supabase db lint`, `supabase test db`. Merge vào `main` mới deploy lên staging.
+
+## Dừng lại và hỏi khi
+- Cần thêm bảng, cột tiền, trạng thái hoặc vai trò không có trong `docs/architecture.md`.
+- Cần đổi policy RLS đã có.
+- Cần thêm thư viện, Edge Function, hoặc dịch vụ bên ngoài mới.
+- Yêu cầu chạm tới tiền, dữ liệu cá nhân, hoặc dữ liệu đồng bộ với UNITRAX OS.

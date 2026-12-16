@@ -1,0 +1,34 @@
+---
+description: Bối cảnh dự án UNITRAX Marketplace và cách làm việc chung
+alwaysApply: true
+---
+# UNITRAX Marketplace — quy tắc chung
+
+Bạn đang xây sàn giao dịch vận tải đường dài và hàng lạnh B2B tại Việt Nam, chạy trên Supabase + TanStack Start.
+
+## Nguồn sự thật
+- Đọc `docs/architecture.md` trước khi tạo bảng, hàm, route, Edge Function hoặc component mới.
+- Thiết kế giao diện tham chiếu ở `docs/design/`.
+- Nếu yêu cầu mâu thuẫn với `docs/architecture.md`: **dừng lại, nêu mâu thuẫn và hỏi**. Không tự chọn, không tự sửa file kiến trúc.
+
+## Phạm vi
+- Chỉ làm phần thuộc MVP (mục 2 của `docs/architecture.md`). Không tự thêm thanh toán, ví, T+3, IoT, OpenSearch, đặt chỗ kho.
+- UNITRAX OS nằm ngoài repo này. Không viết code TMS/FMS; chỉ kết nối qua `supabase/functions/os-connector`.
+
+## Cách làm việc
+1. Với việc chạm từ 2 file trở lên: **đưa kế hoạch ngắn trước** (file nào, thay đổi gì, test nào), chờ duyệt rồi mới viết.
+2. Làm từng bước nhỏ, mỗi bước chạy được và có test.
+3. Không xóa hay viết lại code không liên quan tới yêu cầu.
+4. Không thêm thư viện mới khi chưa hỏi. Nêu lý do và phương án không cần thư viện.
+5. Khi không chắc API của thư viện hoặc của Supabase: nói rõ là không chắc, đề nghị kiểm tra tài liệu, không bịa.
+
+## Ngôn ngữ
+- Tên biến, hàm, bảng, cột, file: tiếng Anh, theo bảng thuật ngữ ở mục 14 của `docs/architecture.md`.
+- Chữ hiển thị cho người dùng: tiếng Việt có dấu, câu ngắn, xưng hô trung tính.
+- Comment trong code: tiếng Việt hoặc tiếng Anh đều được, ngắn, giải thích *vì sao* chứ không lặp lại code.
+
+## Tuyệt đối không
+- Đưa `SUPABASE_SERVICE_ROLE_KEY` hay khóa API bản đồ vào `apps/web` (kể cả code chạy server).
+- Chạy lệnh vào project Supabase production.
+- Commit file `.env*` (trừ `.env.example`).
+- Log số điện thoại, CCCD, tọa độ tài xế, nội dung hợp đồng.

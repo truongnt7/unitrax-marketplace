@@ -1,0 +1,20 @@
+---
+description: Quy tắc sổ cái kép (ledger) và mọi thứ liên quan tới tiền
+globs: supabase/**/*ledger*, supabase/migrations/**
+alwaysApply: false
+---
+# Sổ cái
+
+- UNITRAX **không giữ tiền cước**. Sổ cái chỉ ghi nhận phải thu, phải trả, doanh thu phí. Không có bảng số dư ví, không có nạp/rút.
+- `ledger.journal_entries` và `ledger.postings`: chỉ INSERT. Tạo trigger `before update or delete` ném lỗi.
+- Mọi bút toán đi qua `ledger.post_entry(...)`. Hàm này:
+  - kiểm tổng `debit_vnd` = tổng `credit_vnd` và > 0,
+  - kiểm mỗi posting chỉ có một trong hai cột khác 0,
+  - ghi tất cả trong một giao dịch.
+- Sửa sai bằng bút toán đảo (`kind = 'reversal'`, tham chiếu bút toán gốc), không sửa dòng cũ.
+- Bút toán khi ePOD được xác nhận (`ledger.post_delivery`):
+  - Nợ `AR_SHIPPER` (của payer) = giá cước
+  - Có `AP_CARRIER` (của nhà xe) = giá cước
+- Phí sàn chưa thu tự động trong MVP; nếu ghi thì dùng tài khoản `REV_PLATFORM_FEE` và bút toán riêng.
+- Client không bao giờ ghi vào schema `ledger`; chỉ đọc qua view `api.*` có RLS theo doanh nghiệp.
+- Mọi hàm ledger phải có test pgTAP: bút toán lệch bị từ chối, UPDATE/DELETE bị từ chối.

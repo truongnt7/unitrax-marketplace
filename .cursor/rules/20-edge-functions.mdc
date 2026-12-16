@@ -1,0 +1,41 @@
+---
+description: Quy tắc viết Supabase Edge Functions (Deno)
+globs: supabase/functions/**
+alwaysApply: false
+---
+# Edge Functions
+
+Chỉ có 4 function trong MVP: `matching`, `notify-zalo`, `os-connector`, `map-proxy`. Muốn thêm function mới thì hỏi trước.
+
+## Khung chuẩn
+
+```ts
+import { createClient } from 'jsr:@supabase/supabase-js@2';
+
+const supabase = createClient(
+  Deno.env.get('SUPABASE_URL')!,
+  Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+);
+
+Deno.serve(async (req) => {
+  try {
+    // 1. Xác thực người gọi (JWT, chữ ký webhook, hoặc chỉ cho cron/queue gọi)
+    // 2. Kiểm đầu vào bằng schema (zod)
+    // 3. Làm việc; phải idempotent
+    // 4. Trả JSON ngắn, không lộ chi tiết lỗi nội bộ
+    return Response.json({ ok: true });
+  } catch (err) {
+    console.error(JSON.stringify({ fn: 'ten-function', error: String(err) })); // không log dữ liệu cá nhân
+    return Response.json({ ok: false }, { status: 500 });
+  }
+});
+```
+
+## Quy tắc
+- **Idempotent:** xử lý lại cùng một sự kiện không tạo bản ghi trùng. Kiểm `outbox.events.processed_at` hoặc dùng khóa duy nhất.
+- Lấy việc từ hàng đợi pgmq `outbox`; xử lý xong mới xóa/đánh dấu; lỗi thì để hàng đợi trả lại sau thời gian chờ.
+- `os-connector`: kiểm chữ ký HMAC (header do OS gửi, so sánh bằng hàm constant-time) trước khi đọc body. Ghi xe trống vào `capacity.offers` với `source = 'os'`.
+- `map-proxy`: chỉ cho người đã đăng nhập (kiểm JWT), giới hạn tần suất theo người dùng, cache tra địa chỉ; khóa nhà cung cấp đọc từ `MAP_PROVIDER_API_KEY`.
+- `notify-zalo`: gửi theo mẫu tin đã đăng ký; lưu kết quả gửi; không gửi lại nếu đã gửi thành công cho cùng sự kiện.
+- Gọi dịch vụ ngoài luôn có timeout (≤ 10 giây) và thử lại có giới hạn.
+- Không import thư viện Node nặng; ưu tiên `jsr:` và `npm:` nhỏ, ghim phiên bản.

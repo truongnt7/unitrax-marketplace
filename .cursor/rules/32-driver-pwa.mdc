@@ -1,0 +1,13 @@
+---
+description: Quy tắc PWA tài xế (offline, GPS, ePOD)
+globs: apps/web/src/routes/driver/**, apps/web/src/features/driver/**
+alwaysApply: false
+---
+# PWA tài xế
+
+- Ưu tiên chạy được khi sóng yếu: mọi thao tác ghi (vị trí, check-in, ePOD) vào hàng đợi IndexedDB trước, gửi khi có mạng, tự thử lại.
+- Mỗi bản ghi trong hàng đợi có `client_id` (uuid) để RPC chống ghi trùng.
+- GPS: gửi mỗi 30 giây khi chuyến đang chạy; dừng khi chuyến xong. Xin quyền vị trí có giải thích bằng tiếng Việt vì sao cần.
+- ePOD: chụp ảnh, nén về cạnh dài ≤ 1600px trước khi tải; tính SHA-256 trên máy; tải lên bucket `epod` rồi mới gọi `api.submit_epod`.
+- Nút to (≥ 48px), chữ ≥ 16px, ít bước; dùng được bằng một tay.
+- Không lưu token hay dữ liệu cá nhân ở `localStorage`; dùng cơ chế session của Supabase.

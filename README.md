@@ -88,4 +88,4 @@ Dán vào Cursor (chế độ Agent):
 
 ## Bước 2
 
-Đã có nguồn sự thật ở `docs/architecture.md` và quy tắc trong `.cursor/rules/`. Đọc hai chỗ đó trước khi viết migration đầu tiên. Chưa có bảng hay RPC trong Bước 2.
+Đã có nguồn sự thật ở `docs/architecture.md`, hướng dẫn agent ở `AGENTS.md`, và bộ quy tắc chính thức trong `.cursor/rules/`. Đọc các file đó trước khi viết migration đầu tiên. Chưa có bảng hay RPC trong Bước 2.

@@ -1,0 +1,31 @@
+---
+description: Quy tắc giao diện web (TanStack Start, React, Tailwind) theo thiết kế UNITRAX
+globs: apps/web/**, packages/ui/**
+alwaysApply: false
+---
+# Frontend
+
+## Cấu trúc route
+- `/` và các trang công khai (`/tim-hang`, `/tim-xe`, `/doi-tac`, `/kho-bai`, `/gara`, `/bang-gia`, `/unitrax-os`): render phía server, có title và meta description tiếng Việt.
+- `/app/shipper/*` (WEB-01), `/app/carrier/*` (WEB-02), `/app/ops/*` (WEB-03): cần đăng nhập, chặn theo vai trò ở `beforeLoad`.
+- `/driver/*`: PWA tài xế.
+
+## Dữ liệu
+- Supabase client tạo một lần, dùng anon key, `db: { schema: 'api' }`.
+- Đọc qua view `api.*`, ghi qua RPC `api.*`. **Không** gọi `.from()` vào schema nghiệp vụ.
+- Dùng TanStack Query cho mọi lần đọc; key theo dạng `['listing', id]`, `['listings', filters]`.
+- Kiểm đầu vào form bằng zod trước khi gọi RPC; kiểu dữ liệu lấy từ `@unitrax/shared`.
+- Lỗi RPC: `42501` → "Bạn không có quyền thực hiện thao tác này"; `P0001` → hiện thông điệp nghiệp vụ; lỗi khác → thông báo chung + nút thử lại.
+
+## Thiết kế
+- Bám đúng màn trong `docs/design/`. Khi được đưa ảnh màn hình, dựng đúng bố cục, khoảng cách, thứ tự nội dung.
+- Token trong `@unitrax/ui/tokens.css`: Navy `#0F294A`, cam `#F97316`, nút chính `#C2410C` chữ trắng, chữ `#101828`/`#475467`, viền `#EAECF0`. Font Be Vietnam Pro.
+- Thẻ: bo góc 16px, viền 1px `#EAECF0`, bóng nhẹ. Nút: cao tối thiểu 40px (44px trên điện thoại).
+- Responsive từ 360px: lưới 4–6 cột về 2 cột ở ≤ 640px, bộ lọc thành khối trên cùng, danh sách thành thẻ dọc.
+- Component dùng lại đặt trong `packages/ui`, không chép lặp giữa các route.
+
+## Tiếp cận
+- Mọi nút chỉ có icon phải có `aria-label` tiếng Việt.
+- Tương phản chữ tối thiểu 4.5:1; không dùng chữ trắng trên cam `#F97316`.
+- Form có `label` thật, thông báo lỗi gắn với ô bằng `aria-describedby`.
+- Số tiền định dạng `Intl.NumberFormat('vi-VN')` + " ₫"; ngày `dd/MM/yyyy`; giờ 24h theo giờ Việt Nam.
