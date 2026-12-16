@@ -23,10 +23,10 @@ jobs:
 
       - name: Install Supabase CLI
         run: |
-          curl -fsSL -o supabase.tar.gz \
+          curl -fsSL -o /tmp/supabase.tar.gz \
             https://github.com/supabase/cli/releases/download/v3.6.0/supabase_linux_amd64.tar.gz
-          tar -xzf supabase.tar.gz
-          sudo install -m 755 supabase /usr/local/bin/supabase
+          tar -xzf /tmp/supabase.tar.gz -C /tmp
+          sudo install -m 755 /tmp/supabase /usr/local/bin/supabase
           supabase --version
 
       - name: Install dependencies
