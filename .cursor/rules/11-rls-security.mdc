@@ -1,0 +1,44 @@
+---
+description: Phân quyền RLS, claims JWT, Storage và các quy tắc bảo mật
+globs: supabase/**
+alwaysApply: false
+---
+# RLS và bảo mật
+
+## Claims
+Custom Access Token Hook đưa vào JWT: `org_ids` (mảng uuid) và `org_roles` (`{"<org_id>": ["carrier_admin"]}`).
+Luôn dùng hàm trợ giúp, không tự đọc `auth.jwt()` rải rác:
+- `party.current_org_ids()` → `uuid[]`
+- `party.has_role(org_id uuid, roles text[])` → `boolean`
+- `party.is_ops()` → `boolean`
+
+## Mẫu policy
+Bọc hàm trong `(select ...)` để Postgres chỉ tính một lần mỗi truy vấn:
+
+```sql
+create policy "members read own listings"
+  on listing.listings for select to authenticated
+  using (
+    shipper_org_id = any ((select party.current_org_ids()))
+    or (select party.is_ops())
+  );
+```
+
+- Mỗi bảng có policy riêng cho `select`, `insert`, `update`, `delete`; thao tác nào client không được làm thì **không tạo policy** cho thao tác đó.
+- Không bao giờ dùng `using (true)` cho `authenticated` trên bảng nghiệp vụ.
+- Vai trò `anon` chỉ đọc được view công khai `api.public_*` (số đếm đã gộp).
+
+## Ẩn liên hệ
+`party.organization_contacts` và `listing.listing_stops.address_detail` không có policy đọc cho bên kia. Chỉ lấy qua `api.get_counterparty_contact(booking_id)`, hàm này kiểm booking đã `confirmed` trở lên.
+
+## Storage
+- Bucket `epod`, `contracts`, `kyc`: riêng tư.
+- Đường dẫn file: `<organization_id>/<entity>/<uuid>.<ext>`.
+- Policy trên `storage.objects` kiểm `(storage.foldername(name))[1]::uuid = any ((select party.current_org_ids()))`.
+- Trả file bằng signed URL, hạn tối đa 10 phút.
+- Lưu `sha256` của file vào DB khi ghi ePOD và hợp đồng.
+
+## Khóa và bí mật
+- `service_role` chỉ dùng trong `supabase/functions/*`, đọc từ biến môi trường.
+- Webhook từ UNITRAX OS phải kiểm chữ ký HMAC trước khi xử lý.
+- Mọi thay đổi RLS phải kèm test pgTAP chứng minh doanh nghiệp A không đọc/ghi được dữ liệu doanh nghiệp B.

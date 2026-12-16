@@ -1,0 +1,54 @@
+---
+description: Quy tắc kiểm thử (pgTAP cho DB, Vitest cho TypeScript)
+globs: supabase/tests/**, **/*.test.ts, **/*.test.tsx
+alwaysApply: false
+---
+# Kiểm thử
+
+## pgTAP (`supabase/tests/*.sql`, chạy bằng `pnpm db:test`)
+Mỗi bảng hoặc RPC mới phải có test cho:
+1. Người đúng quyền làm được.
+2. Người doanh nghiệp khác **không** đọc/ghi được.
+3. Chuyển trạng thái sai bị từ chối đúng mã lỗi.
+
+Mẫu giả lập người dùng đăng nhập:
+
+```sql
+begin;
+select plan(2);
+
+-- dữ liệu mẫu tạo trong giao dịch này (sẽ rollback)
+insert into party.organizations (id, tax_code, name, roles)
+values ('00000000-0000-0000-0000-0000000000a1', '0100000001', 'Chủ hàng A', array['shipper']),
+       ('00000000-0000-0000-0000-0000000000b1', '0100000002', 'Nhà xe B',  array['carrier']);
+-- ... thêm listing của A ...
+
+set local role authenticated;
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '00000000-0000-0000-0000-00000000b0b0',
+  'role', 'authenticated',
+  'org_ids', json_build_array('00000000-0000-0000-0000-0000000000b1'),
+  'org_roles', json_build_object('00000000-0000-0000-0000-0000000000b1', json_build_array('carrier_admin'))
+)::text, true);
+
+select is_empty(
+  $$ select 1 from party.organization_contacts where organization_id = '00000000-0000-0000-0000-0000000000a1' $$,
+  'Nhà xe B không đọc được liên hệ của chủ hàng A khi chưa có booking'
+);
+
+select throws_ok(
+  $$ select api.publish_listing('<id listing của A>') $$,
+  '42501', null,
+  'Nhà xe B không được mở đơn của chủ hàng A'
+);
+
+select * from finish();
+rollback;
+```
+
+## Vitest (TypeScript)
+- Test hàm thuần (định dạng tiền, tính khoảng cách, xếp hạng) và hàng đợi offline của PWA.
+- Không gọi Supabase thật trong unit test; mock client.
+
+## Trước khi commit
+`pnpm db:reset && pnpm db:test && pnpm typecheck && pnpm lint` phải xanh.
