@@ -86,5 +86,6 @@ Dán vào Cursor (chế độ Agent):
 
 > Kiểm tra repo này đã hoàn thành Bước 1 theo README chưa: workspace pnpm nhận đủ apps/web, packages/ui, packages/shared; apps/web import được @unitrax/ui/tokens.css; supabase/config.toml tồn tại; .gitignore chặn mọi file .env. Liệt kê chỗ thiếu và sửa, không thêm tính năng mới.
 
-## Bước tiếp theo
-Bước 2: thêm `docs/architecture.md` và bộ quy tắc `.cursor/rules/` để Cursor hiểu kiến trúc sàn trước khi viết migration đầu tiên.
+## Bước 2
+
+Đã có nguồn sự thật ở `docs/architecture.md` và quy tắc trong `.cursor/rules/`. Đọc hai chỗ đó trước khi viết migration đầu tiên. Chưa có bảng hay RPC trong Bước 2.

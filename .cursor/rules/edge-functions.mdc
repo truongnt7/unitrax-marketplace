@@ -1,0 +1,22 @@
+---
+description: Edge Functions, outbox và việc định kỳ của sàn UNITRAX
+globs: supabase/functions/**/*
+alwaysApply: false
+---
+
+# Edge Functions
+
+Đọc mục 10 của `docs/architecture.md` trước khi thêm hoặc sửa function.
+
+MVP chỉ có bốn function:
+
+- `matching`: tối đa 20 ứng viên theo tuyến, loại xe, nhiệt độ, tải trọng, thời gian và điểm uy tín; ghi gợi ý và tạo việc thông báo.
+- `notify-zalo`: gửi Zalo ZNS theo mẫu và ghi kết quả gửi.
+- `os-connector`: nhận webhook UNITRAX OS sau khi kiểm chữ ký HMAC. Xe trống vào `capacity.offers` với `source = 'os'`. Nghe `booking.confirmed` để đẩy đơn về OS.
+- `map-proxy`: chuyển tiếp nền bản đồ, tìm đường và tra địa chỉ. Khóa nhà cung cấp chỉ nằm ở đây. Cache kết quả tra địa chỉ.
+
+Trigger trên `outbox.events` đẩy `id` vào hàng đợi pgmq `outbox`. Function xử lý xong thì ghi `processed_at`. Xử lý lại cùng một sự kiện không được tạo dữ liệu trùng.
+
+Việc định kỳ thuộc pg_cron, không nhét vào function trừ khi mục 10 nói vậy: ePOD quá 48 giờ thì `auto_confirmed` (mỗi 5 phút), `geo.refresh_public_counts()` (mỗi 15 phút), hết hạn đơn và báo giá (mỗi giờ), tính lại điểm uy tín và xóa phân vùng `trip.positions` quá 90 ngày (02:00).
+
+Không log số điện thoại, CCCD, hay tọa độ tài xế.
