@@ -31,13 +31,8 @@ export type Database = {
         isSetofReturn: false
       } },
 "confirm_booking":
-{ Args: { "p_booking_id": string,"p_otp": string }; Returns: unknown
-                          SetofOptions: {
-        from: "*"
-        to: "bookings"
-        isOneToOne: true
-        isSetofReturn: false
-      } },
+{ Args: { "p_booking_id": string,"p_otp": string }; Returns: Json
+                           },
 "create_listing":
 { Args: { "p_payload": Json }; Returns: unknown
                           SetofOptions: {
@@ -135,68 +130,13 @@ export type Database = {
             [_ in never]: never
           }
           Functions: {
-            "dblink":
-{ Args: { "": string }; Returns: Record<string, unknown>[]
-                           },
-"dblink_cancel_query":
-{ Args: { "": string }; Returns: string
-                           },
-"dblink_close":
-{ Args: { "": string }; Returns: string
-                           },
-"dblink_connect":
-{ Args: { "": string }; Returns: string
-                           },
-"dblink_connect_u":
-{ Args: { "": string }; Returns: string
-                           },
-"dblink_current_query":
-{ Args: Record<PropertyKey, never>; Returns: string
-                           },
-"dblink_disconnect":
-{ Args: Record<PropertyKey, never>; Returns: string
-                           } |
-{ Args: { "": string }; Returns: string
-                           },
-"dblink_error_message":
-{ Args: { "": string }; Returns: string
-                           },
-"dblink_exec":
-{ Args: { "": string }; Returns: string
-                           },
-"dblink_fdw_validator":
-{ Args: { "catalog": unknown,"options": (string)[] }; Returns: undefined
-                           },
-"dblink_get_connections":
-{ Args: Record<PropertyKey, never>; Returns: (string)[]
-                           },
-"dblink_get_notify":
-{ Args: { "conname": string }; Returns: Record<string, unknown>[]
-                           } |
-{ Args: Record<PropertyKey, never>; Returns: Record<string, unknown>[]
-                           },
-"dblink_get_pkey":
-{ Args: { "": string }; Returns: Database["public"]['CompositeTypes']["dblink_pkey_results"][]
-                          SetofOptions: {
-        from: "*"
-        to: "dblink_pkey_results"
-        isOneToOne: false
-        isSetofReturn: true
-      } },
-"dblink_get_result":
-{ Args: { "": string }; Returns: Record<string, unknown>[]
-                           },
-"dblink_is_busy":
-{ Args: { "": string }; Returns: number
-                           }
+            [_ in never]: never
           }
           Enums: {
             [_ in never]: never
           }
           CompositeTypes: {
-            "dblink_pkey_results": {
-                        "position": number | null,"colname": string | null
-                      }
+            [_ in never]: never
           }
         }
 }

@@ -1,5 +1,5 @@
 begin;
-select plan(20);
+select plan(21);
 
 create temp table quote_hold (id uuid);
 create temp table id_hold (key text primary key, id uuid);
@@ -417,6 +417,45 @@ select is(
   ),
   'submitted',
   'Điều phối được báo giá'
+);
+
+reset role;
+update party.organizations
+   set roles = array['shipper', 'carrier']
+ where id = '00000000-0000-0000-0000-00000000a011';
+insert into auth.users (id, aud, role, email)
+values (
+  '00000000-0000-0000-0000-00000000a012',
+  'authenticated',
+  'authenticated',
+  'quote-self@example.test'
+);
+insert into party.memberships (user_id, organization_id, role)
+values (
+  '00000000-0000-0000-0000-00000000a012',
+  '00000000-0000-0000-0000-00000000a011',
+  'carrier_admin'
+);
+
+set local role authenticated;
+select set_config('request.jwt.claims', json_build_object(
+  'sub', '00000000-0000-0000-0000-00000000a012',
+  'role', 'authenticated',
+  'org_ids', json_build_array('00000000-0000-0000-0000-00000000a011'),
+  'org_roles', json_build_object(
+    '00000000-0000-0000-0000-00000000a011', json_build_array('carrier_admin')
+  )
+)::text, true);
+
+select throws_ok(
+  format(
+    'select api.submit_quote(%L, 4700000, null, %L, null)',
+    (select id from id_hold where key = 'listing'),
+    now() + interval '1 day'
+  ),
+  'P0001',
+  'self_quote_forbidden',
+  'Doanh nghiệp không báo giá đơn của chính mình'
 );
 
 select * from finish();
