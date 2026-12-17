@@ -33,9 +33,9 @@ create policy "members read own listings"
 - Vai trò `anon` chỉ đọc danh mục tỉnh và view công khai `api.public_*` (số đếm đã gộp).
 
 ## Ẩn liên hệ và tọa độ
-Địa chỉ điểm dừng chỉ có tỉnh và `commune` (xã/phường), không có số nhà. `party.organization_contacts` và `listing.listing_stops.commune` không có policy đọc cho bên kia. Chỉ lấy qua `api.get_counterparty_contact(booking_id)`, hàm này kiểm booking đã `confirmed` trở lên.
+Điểm dừng có `province`, `commune` và `address_detail`. `party.organization_contacts`, `commune` và `address_detail` không có policy đọc cho bên kia. Chỉ lấy qua `api.get_counterparty_contact(booking_id)` khi booking đã `confirmed` trở lên. Hàm này trả liên hệ của bên kia và `address_detail` của từng điểm dừng.
 
-`api.search_listings` và `api.search_offers` không trả tọa độ gốc, `commune`, số điện thoại, email hay tên liên hệ. Điểm trên bản đồ là `ST_SnapToGrid` 0.05 độ.
+`api.search_listings` và `api.search_offers` không trả tọa độ gốc, `commune`, `address_detail`, số điện thoại, email hay tên liên hệ. Điểm trên bản đồ là `ST_SnapToGrid` 0.05 độ. Mã OTP không lưu dạng chữ và không đưa vào `outbox.events`; `booking.issue_otp` chỉ `service_role` trả mã, hash là bcrypt.
 
 ## Storage
 - Bucket `epod`, `contracts`, `kyc`: riêng tư.
