@@ -8,6 +8,7 @@ alwaysApply: false
 ## Migration
 - Tạo bằng `supabase migration new <ten_ngan_snake_case>`. Một migration một việc.
 - Không sửa migration đã commit. Sửa bằng migration mới.
+- Không sửa migration đã có trên main; mọi thay đổi đi bằng migration mới.
 - Mọi đối tượng ghi rõ schema: `listing.listings`, không dùng `public` cho dữ liệu nghiệp vụ.
 - Sau khi viết: `pnpm db:reset && pnpm db:test && pnpm db:types`.
 
