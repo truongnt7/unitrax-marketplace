@@ -1,8 +1,6 @@
 -- Đặt chỗ, OTP bcrypt, và ảnh chụp hợp đồng. Mã OTP không vào bảng và không vào outbox.
 
 create extension if not exists pgcrypto with schema extensions;
--- Lần OTP sai phải còn sau khi RPC ném lỗi (giao dịch chính bị hủy).
-create extension if not exists dblink;
 
 grant usage on schema booking to authenticated, service_role;
 
@@ -112,6 +110,7 @@ as $$
 declare
   v_row booking.bookings;
   v_listing_id uuid;
+  v_listing_status text;
 begin
   update booking.bookings
      set status = 'cancelled',
@@ -133,13 +132,16 @@ begin
      and status = 'accepted';
 
   update listing.listings
-     set status = 'open',
+     set status = case
+           when expires_at <= now() then 'expired'
+           else 'open'
+         end,
          updated_at = now()
    where id = v_row.listing_id
      and status = 'booked'
-  returning id into v_listing_id;
+  returning id, status into v_listing_id, v_listing_status;
 
-  if found then
+  if v_listing_status = 'open' then
     insert into outbox.events (aggregate, aggregate_id, type, payload)
     values (
       'listing',
@@ -203,13 +205,14 @@ begin
       using errcode = 'P0001';
   end if;
 
-  v_bytes := extensions.gen_random_bytes(3);
+  v_bytes := extensions.gen_random_bytes(4);
   v_code := lpad(
     (
       (
-        (get_byte(v_bytes, 0)::bigint << 16)
-        + (get_byte(v_bytes, 1)::bigint << 8)
-        + get_byte(v_bytes, 2)::bigint
+        (get_byte(v_bytes, 0)::bigint << 24)
+        + (get_byte(v_bytes, 1)::bigint << 16)
+        + (get_byte(v_bytes, 2)::bigint << 8)
+        + get_byte(v_bytes, 3)::bigint
       ) % 1000000
     )::text,
     6,
@@ -339,6 +342,9 @@ begin
   if not party.has_role(v_listing.shipper_org_id, array['shipper_admin']) then
     raise exception 'forbidden' using errcode = '42501';
   end if;
+  if v_quote.carrier_org_id = v_listing.shipper_org_id then
+    raise exception 'self_quote_forbidden' using errcode = 'P0001';
+  end if;
   if v_listing.status <> 'open' then
     raise exception 'invalid_transition: % -> booked', v_listing.status
       using errcode = 'P0001';
@@ -462,7 +468,7 @@ end;
 $$;
 
 create or replace function api.confirm_booking(p_booking_id uuid, p_otp text)
-returns booking.bookings
+returns jsonb
 language plpgsql
 security definer
 set search_path = ''
@@ -475,6 +481,8 @@ declare
   v_side text;
   v_shipper boolean;
   v_carrier boolean;
+  v_attempts integer;
+  v_result text;
 begin
   select listing_id, quote_id
     into v_listing_id, v_quote_id
@@ -521,35 +529,42 @@ begin
     raise exception 'already_confirmed' using errcode = 'P0001';
   end if;
 
-  -- Không khóa dòng mã: lệnh đếm sai chạy ở phiên khác và phải commit được.
   select * into v_code
   from booking.confirmation_codes
   where booking_id = p_booking_id
-    and side = v_side;
+    and side = v_side
+  for update;
 
   if not found or v_code.code_hash is null then
-    raise exception 'otp_invalid' using errcode = 'P0001';
+    return jsonb_build_object(
+      'result', 'otp_invalid',
+      'attempts_left', greatest(0, 5 - coalesce(v_code.attempts, 0)),
+      'booking', to_jsonb(v_booking)
+    );
   end if;
   if v_code.attempts >= 5 then
-    raise exception 'otp_locked' using errcode = 'P0001';
+    return jsonb_build_object(
+      'result', 'otp_locked',
+      'attempts_left', 0,
+      'booking', to_jsonb(v_booking)
+    );
   end if;
   if v_code.expires_at is null or v_code.expires_at <= now() then
     raise exception 'otp_expired' using errcode = 'P0001';
   end if;
   if extensions.crypt(p_otp, v_code.code_hash) is distinct from v_code.code_hash then
-    perform public.dblink_exec(
-      format(
-        'host=%s port=%s dbname=%s user=postgres password=postgres',
-        host(inet_server_addr()),
-        coalesce(inet_server_port(), 5432),
-        current_database()
-      ),
-      format(
-        'update booking.confirmation_codes set attempts = attempts + 1, updated_at = now() where id = %L and attempts < 5',
-        v_code.id
-      )
+    update booking.confirmation_codes
+       set attempts = attempts + 1,
+           updated_at = now()
+     where id = v_code.id
+    returning attempts into v_attempts;
+
+    v_result := case when v_attempts >= 5 then 'otp_locked' else 'otp_invalid' end;
+    return jsonb_build_object(
+      'result', v_result,
+      'attempts_left', greatest(0, 5 - v_attempts),
+      'booking', to_jsonb(v_booking)
     );
-    raise exception 'otp_invalid' using errcode = 'P0001';
   end if;
 
   update booking.bookings
@@ -586,10 +601,19 @@ begin
           'quote_id', v_booking.quote_id
         )
       );
+      v_result := 'confirmed';
+    else
+      v_result := 'ok';
     end if;
+  else
+    v_result := 'ok';
   end if;
 
-  return v_booking;
+  return jsonb_build_object(
+    'result', v_result,
+    'attempts_left', greatest(0, 5 - v_code.attempts),
+    'booking', to_jsonb(v_booking)
+  );
 end;
 $$;
 
@@ -735,37 +759,19 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_listing_id uuid;
-  v_quote_id uuid;
   v_booking booking.bookings;
   v_counterparty uuid;
   v_shipper boolean;
   v_carrier boolean;
   v_contact jsonb;
 begin
-  select listing_id, quote_id
-    into v_listing_id, v_quote_id
+  select * into v_booking
   from booking.bookings
   where id = p_booking_id;
 
   if not found then
     raise exception 'booking_not_found' using errcode = 'P0002';
   end if;
-
-  perform 1
-  from listing.listings
-  where id = v_listing_id
-  for update;
-
-  perform 1
-  from quote.quotes
-  where id = v_quote_id
-  for update;
-
-  select * into v_booking
-  from booking.bookings
-  where id = p_booking_id
-  for update;
 
   v_shipper := party.has_role(
     v_booking.shipper_org_id,

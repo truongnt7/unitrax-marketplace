@@ -1,5 +1,5 @@
 begin;
-select plan(44);
+select plan(46);
 
 create temp table hold (
   key text primary key,
@@ -162,7 +162,28 @@ select throws_ok(
   'shipper_member không chấp nhận báo giá'
 );
 
+reset role;
+insert into quote.quotes (
+  id, listing_id, carrier_org_id, price_vnd, valid_until, status
+)
+values (
+  '00000000-0000-0000-0000-00000000f0e1',
+  (select id from hold where key = 'l1'),
+  '00000000-0000-0000-0000-00000000f0a1',
+  1000,
+  now() + interval '1 day',
+  'submitted'
+);
+
+set local role authenticated;
 select set_config('request.jwt.claims', current_setting('test.shipper_claims'), true);
+
+select throws_ok(
+  $$ select api.accept_quote('00000000-0000-0000-0000-00000000f0e1') $$,
+  'P0001',
+  'self_quote_forbidden',
+  'Không chấp nhận báo giá của chính mình'
+);
 
 select is(
   (api.accept_quote((select id from hold where key = 'qb1'))).status,
@@ -274,6 +295,58 @@ begin
   reset role;
 end
 $do$;
+
+do $do$
+declare
+  v_booking uuid := (select id from hold where key = 'b1');
+  v_code text;
+  v_bad text;
+  v_i integer;
+  v_result text;
+  v_left integer;
+  v_payload jsonb;
+begin
+  select code into v_code
+  from otp_seen
+  where booking_id = v_booking
+    and side = 'shipper';
+  v_bad := case when v_code = '000000' then '000001' else '000000' end;
+  execute 'set local role authenticated';
+  perform set_config('request.jwt.claims', current_setting('test.shipper_claims'), true);
+  for v_i in 1..4 loop
+    v_payload := api.confirm_booking(v_booking, v_bad);
+    v_result := v_payload ->> 'result';
+    v_left := (v_payload ->> 'attempts_left')::integer;
+    if v_result <> 'otp_invalid' or v_left <> 5 - v_i then
+      raise exception 'attempt % result % left %', v_i, v_result, v_left;
+    end if;
+  end loop;
+  v_payload := api.confirm_booking(v_booking, v_bad);
+  v_result := v_payload ->> 'result';
+  v_left := (v_payload ->> 'attempts_left')::integer;
+  if v_result <> 'otp_locked' or v_left <> 0 then
+    raise exception 'fifth result % left %', v_result, v_left;
+  end if;
+  v_payload := api.confirm_booking(v_booking, v_bad);
+  v_result := v_payload ->> 'result';
+  v_left := (v_payload ->> 'attempts_left')::integer;
+  if v_result <> 'otp_locked' or v_left <> 0 then
+    raise exception 'locked call result % left %', v_result, v_left;
+  end if;
+  reset role;
+end
+$do$;
+
+select is(
+  (
+    select attempts
+    from booking.confirmation_codes
+    where booking_id = (select id from hold where key = 'b1')
+      and side = 'shipper'
+  ),
+  5,
+  'Sai mã 5 lần thì khóa và số lần được giữ sau khi hàm trả về'
+);
 
 select ok(
   (
@@ -403,11 +476,10 @@ select throws_ok(
 select set_config('request.jwt.claims', current_setting('test.carrier_b_claims'), true);
 select is(
   (
-    select status
-    from api.confirm_booking(
+    api.confirm_booking(
       (select id from hold where key = 'b3'),
       (select code from otp_seen where booking_id = (select id from hold where key = 'b3') and side = 'carrier')
-    )
+    ) -> 'booking' ->> 'status'
   ),
   'confirmed',
   'Đủ hai bên thì booking confirmed'
@@ -484,17 +556,17 @@ $do$;
 
 set local role authenticated;
 select set_config('request.jwt.claims', current_setting('test.shipper_claims'), true);
-select throws_ok(
-  format(
-    'select api.confirm_booking(%L, %L)',
-    (select id from hold where key = 'b4'),
-    case
-      when (select code from otp_seen where booking_id = (select id from hold where key = 'b4') and side = 'shipper') = '111111'
-        then '111112'
-      else '111111'
-    end
+select is(
+  (
+    api.confirm_booking(
+      (select id from hold where key = 'b4'),
+      case
+        when (select code from otp_seen where booking_id = (select id from hold where key = 'b4') and side = 'shipper') = '111111'
+          then '111112'
+        else '111111'
+      end
+    ) ->> 'result'
   ),
-  'P0001',
   'otp_invalid',
   'Một lần OTP sai để kiểm tra gửi lại'
 );
@@ -554,6 +626,64 @@ select is(
   ),
   1,
   'Hủy ghi listing.reopened'
+);
+
+insert into listing.listings (
+  id, shipper_org_id, pickup_point, pickup_province, dropoff_point, dropoff_province,
+  pickup_window, cargo_type, weight_kg, vehicle_type, mode, status, expires_at
+)
+values (
+  '00000000-0000-0000-0000-00000000f201',
+  '00000000-0000-0000-0000-00000000f0a1',
+  extensions.ST_SetSRID(extensions.ST_MakePoint(105.84, 21.02), 4326)::extensions.geography,
+  '01',
+  extensions.ST_SetSRID(extensions.ST_MakePoint(106.70, 10.77), 4326)::extensions.geography,
+  '79',
+  tstzrange(now() + interval '2 days', now() + interval '4 days', '[)'),
+  'hàng khô',
+  700,
+  'box',
+  'ftl',
+  'booked',
+  now() - interval '1 hour'
+);
+insert into quote.quotes (
+  id, listing_id, carrier_org_id, price_vnd, valid_until, status
+)
+values (
+  '00000000-0000-0000-0000-00000000f202',
+  '00000000-0000-0000-0000-00000000f201',
+  '00000000-0000-0000-0000-00000000f0b1',
+  2800000,
+  now() + interval '1 day',
+  'accepted'
+);
+insert into booking.bookings (
+  id, listing_id, quote_id, shipper_org_id, carrier_org_id, payer_org_id,
+  price_vnd, status, contract_snapshot, contract_sha256
+)
+values (
+  '00000000-0000-0000-0000-00000000f203',
+  '00000000-0000-0000-0000-00000000f201',
+  '00000000-0000-0000-0000-00000000f202',
+  '00000000-0000-0000-0000-00000000f0a1',
+  '00000000-0000-0000-0000-00000000f0b1',
+  '00000000-0000-0000-0000-00000000f0a1',
+  2800000,
+  'pending_confirm',
+  '{"snapshot_version":1}'::jsonb,
+  repeat('ab', 32)
+);
+
+set local role authenticated;
+select set_config('request.jwt.claims', current_setting('test.shipper_claims'), true);
+select api.cancel_booking('00000000-0000-0000-0000-00000000f203');
+reset role;
+
+select is(
+  (select status from listing.listings where id = '00000000-0000-0000-0000-00000000f201'),
+  'expired',
+  'Hủy booking của đơn đã quá hạn thì đơn thành expired'
 );
 
 insert into listing.listings (
@@ -1096,81 +1226,6 @@ select is(
   ),
   1,
   'Hai bên xác nhận đồng thời chỉ một booking.confirmed'
-);
-
-do $do$
-declare
-  v_i integer;
-  v_state text;
-  v_msg text;
-  v_real text;
-  v_bad text;
-  v_claims text := json_build_object(
-    'sub', '00000000-0000-0000-0000-00000000aa01',
-    'role', 'authenticated',
-    'org_ids', json_build_array('00000000-0000-0000-0000-00000000aa05'),
-    'org_roles', json_build_object(
-      '00000000-0000-0000-0000-00000000aa05', json_build_array('shipper_admin')
-    )
-  )::text;
-begin
-  select code into v_real
-  from otp_seen
-  where booking_id = '00000000-0000-0000-0000-00000000aa50'
-    and side = 'shipper';
-  v_bad := case when v_real = '000000' then '000001' else '000000' end;
-  for v_i in 1..5 loop
-    begin
-      perform dblink_exec(
-        current_setting('test.conn'),
-        format(
-          'select api.confirm_booking(%L::uuid, %L) from (select set_config(%L, %L, true)) cfg',
-          '00000000-0000-0000-0000-00000000aa50',
-          v_bad,
-          'request.jwt.claims',
-          v_claims
-        )
-      );
-      raise exception 'attempt % did not fail', v_i;
-    exception
-      when others then
-        get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text;
-        if position('otp_invalid' in v_msg) = 0 then
-          raise exception 'attempt % got % %', v_i, v_state, v_msg;
-        end if;
-    end;
-  end loop;
-  begin
-    perform dblink_exec(
-      current_setting('test.conn'),
-      format(
-        'select api.confirm_booking(%L::uuid, %L) from (select set_config(%L, %L, true)) cfg',
-        '00000000-0000-0000-0000-00000000aa50',
-        v_real,
-        'request.jwt.claims',
-        v_claims
-      )
-    );
-    raise exception 'correct code was accepted after lock';
-  exception
-    when others then
-      get stacked diagnostics v_msg = message_text;
-      if position('otp_locked' in v_msg) = 0 then
-        raise exception 'expected otp_locked, got %', v_msg;
-      end if;
-  end;
-end
-$do$;
-
-select is(
-  (
-    select attempts
-    from booking.confirmation_codes
-    where booking_id = '00000000-0000-0000-0000-00000000aa50'
-      and side = 'shipper'
-  ),
-  5,
-  'OTP sai 5 lần thì bị khóa'
 );
 
 select dblink_exec(current_setting('test.conn'), $clean$

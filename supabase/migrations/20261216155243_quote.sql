@@ -116,6 +116,9 @@ begin
   if not found then
     raise exception 'listing_not_found' using errcode = 'P0002';
   end if;
+  if v_org = v_listing.shipper_org_id then
+    raise exception 'self_quote_forbidden' using errcode = 'P0001';
+  end if;
   if v_listing.status <> 'open' then
     raise exception 'invalid_transition: % -> quoted', v_listing.status
       using errcode = 'P0001';
@@ -130,7 +133,7 @@ begin
     select * into v_vehicle
     from party.vehicles
     where id = p_vehicle_id
-    for update;
+    for share;
 
     if not found then
       raise exception 'vehicle_not_found' using errcode = 'P0002';
