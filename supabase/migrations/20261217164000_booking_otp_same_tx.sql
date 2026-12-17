@@ -1,0 +1,693 @@
+-- Áp lại hàm đã sửa cho database đã chạy migration báo giá/đặt chỗ cũ.
+
+drop function if exists api.confirm_booking(uuid, text);
+
+create or replace function api.submit_quote(
+  p_listing_id uuid,
+  p_price_vnd bigint,
+  p_vehicle_id uuid,
+  p_valid_until timestamptz,
+  p_note text,
+  p_carrier_org_id uuid default null
+)
+returns quote.quotes
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_org uuid;
+  v_orgs uuid[];
+  v_listing listing.listings;
+  v_vehicle party.vehicles;
+  v_row quote.quotes;
+begin
+  if p_carrier_org_id is not null then
+    if not party.has_role(p_carrier_org_id, array['carrier_admin', 'dispatcher']) then
+      raise exception 'forbidden' using errcode = '42501';
+    end if;
+    v_org := p_carrier_org_id;
+  else
+    select coalesce(array_agg(org_id), '{}'::uuid[])
+      into v_orgs
+    from unnest((select party.current_org_ids())) as org_id
+    where party.has_role(org_id, array['carrier_admin', 'dispatcher']);
+
+    if cardinality(v_orgs) = 0 then
+      raise exception 'forbidden' using errcode = '42501';
+    elsif cardinality(v_orgs) > 1 then
+      raise exception 'org_required' using errcode = 'P0001';
+    end if;
+    v_org := v_orgs[1];
+  end if;
+
+  if p_price_vnd is null or p_price_vnd <= 0 then
+    raise exception 'price_invalid' using errcode = 'P0001';
+  end if;
+
+  perform 1
+  from listing.listings
+  where id = p_listing_id
+  for update;
+
+  select * into v_listing
+  from listing.listings
+  where id = p_listing_id;
+
+  if not found then
+    raise exception 'listing_not_found' using errcode = 'P0002';
+  end if;
+  if v_org = v_listing.shipper_org_id then
+    raise exception 'self_quote_forbidden' using errcode = 'P0001';
+  end if;
+  if v_listing.status <> 'open' then
+    raise exception 'invalid_transition: % -> quoted', v_listing.status
+      using errcode = 'P0001';
+  end if;
+  if p_valid_until is null
+     or p_valid_until <= now()
+     or p_valid_until > v_listing.expires_at then
+    raise exception 'valid_until_invalid' using errcode = 'P0001';
+  end if;
+
+  if p_vehicle_id is not null then
+    select * into v_vehicle
+    from party.vehicles
+    where id = p_vehicle_id
+    for share;
+
+    if not found then
+      raise exception 'vehicle_not_found' using errcode = 'P0002';
+    end if;
+    if v_vehicle.organization_id <> v_org then
+      raise exception 'forbidden' using errcode = '42501';
+    end if;
+    if v_vehicle.docs_valid_until is not null
+       and v_vehicle.docs_valid_until < current_date then
+      raise exception 'vehicle_docs_expired' using errcode = 'P0001';
+    end if;
+  end if;
+
+  perform 1
+  from quote.quotes
+  where listing_id = p_listing_id
+    and carrier_org_id = v_org
+    and status = 'submitted'
+  order by id
+  for update;
+
+  update quote.quotes
+     set status = 'withdrawn',
+         updated_at = now()
+   where listing_id = p_listing_id
+     and carrier_org_id = v_org
+     and status = 'submitted';
+
+  insert into quote.quotes (
+    listing_id,
+    carrier_org_id,
+    vehicle_id,
+    price_vnd,
+    valid_until,
+    note,
+    status
+  )
+  values (
+    p_listing_id,
+    v_org,
+    p_vehicle_id,
+    p_price_vnd,
+    p_valid_until,
+    nullif(btrim(p_note), ''),
+    'submitted'
+  )
+  returning * into v_row;
+
+  insert into outbox.events (aggregate, aggregate_id, type, payload)
+  values (
+    'quote',
+    v_row.id,
+    'quote.submitted',
+    jsonb_build_object(
+      'quote_id', v_row.id,
+      'listing_id', v_row.listing_id,
+      'carrier_org_id', v_row.carrier_org_id
+    )
+  );
+
+  return v_row;
+end;
+$$;
+
+create or replace function booking.release_pending_confirm(p_booking_id uuid)
+returns booking.bookings
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_row booking.bookings;
+  v_listing_id uuid;
+  v_listing_status text;
+begin
+  update booking.bookings
+     set status = 'cancelled',
+         updated_at = now()
+   where id = p_booking_id
+     and status = 'pending_confirm'
+  returning * into v_row;
+
+  if not found then
+    raise exception 'invalid_transition: % -> cancelled',
+      (select status from booking.bookings where id = p_booking_id)
+      using errcode = 'P0001';
+  end if;
+
+  update quote.quotes
+     set status = 'withdrawn',
+         updated_at = now()
+   where id = v_row.quote_id
+     and status = 'accepted';
+
+  update listing.listings
+     set status = case
+           when expires_at <= now() then 'expired'
+           else 'open'
+         end,
+         updated_at = now()
+   where id = v_row.listing_id
+     and status = 'booked'
+  returning id, status into v_listing_id, v_listing_status;
+
+  if v_listing_status = 'open' then
+    insert into outbox.events (aggregate, aggregate_id, type, payload)
+    values (
+      'listing',
+      v_listing_id,
+      'listing.reopened',
+      jsonb_build_object(
+        'listing_id', v_listing_id,
+        'booking_id', v_row.id
+      )
+    );
+  end if;
+
+  return v_row;
+end;
+$$;
+
+create or replace function booking.issue_otp(p_booking_id uuid, p_side text)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_listing_id uuid;
+  v_quote_id uuid;
+  v_booking booking.bookings;
+  v_bytes bytea;
+  v_code text;
+  v_hash text;
+begin
+  if p_side not in ('shipper', 'carrier') then
+    raise exception 'side_invalid' using errcode = 'P0001';
+  end if;
+
+  select listing_id, quote_id
+    into v_listing_id, v_quote_id
+  from booking.bookings
+  where id = p_booking_id;
+
+  if not found then
+    raise exception 'booking_not_found' using errcode = 'P0002';
+  end if;
+
+  perform 1
+  from listing.listings
+  where id = v_listing_id
+  for update;
+
+  perform 1
+  from quote.quotes
+  where id = v_quote_id
+  for update;
+
+  select * into v_booking
+  from booking.bookings
+  where id = p_booking_id
+  for update;
+
+  if v_booking.status <> 'pending_confirm' then
+    raise exception 'invalid_transition: % -> otp', v_booking.status
+      using errcode = 'P0001';
+  end if;
+
+  v_bytes := extensions.gen_random_bytes(4);
+  v_code := lpad(
+    (
+      (
+        (get_byte(v_bytes, 0)::bigint << 24)
+        + (get_byte(v_bytes, 1)::bigint << 16)
+        + (get_byte(v_bytes, 2)::bigint << 8)
+        + get_byte(v_bytes, 3)::bigint
+      ) % 1000000
+    )::text,
+    6,
+    '0'
+  );
+  v_hash := extensions.crypt(v_code, extensions.gen_salt('bf'));
+
+  insert into booking.confirmation_codes (
+    booking_id,
+    side,
+    code_hash,
+    expires_at,
+    attempts
+  )
+  values (
+    p_booking_id,
+    p_side,
+    v_hash,
+    now() + interval '10 minutes',
+    0
+  )
+  on conflict (booking_id, side) do update
+    set code_hash = excluded.code_hash,
+        expires_at = excluded.expires_at,
+        attempts = 0,
+        updated_at = now();
+
+  return v_code;
+end;
+$$;
+
+create or replace function api.accept_quote(p_quote_id uuid)
+returns booking.bookings
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_listing_id uuid;
+  v_listing listing.listings;
+  v_quote quote.quotes;
+  v_shipper party.organizations;
+  v_carrier party.organizations;
+  v_snapshot jsonb;
+  v_sha text;
+  v_booking booking.bookings;
+begin
+  select listing_id into v_listing_id
+  from quote.quotes
+  where id = p_quote_id;
+
+  if not found then
+    raise exception 'quote_not_found' using errcode = 'P0002';
+  end if;
+
+  perform 1
+  from listing.listings
+  where id = v_listing_id
+  for update;
+
+  perform 1
+  from quote.quotes
+  where listing_id = v_listing_id
+    and (id = p_quote_id or status = 'submitted')
+  order by id
+  for update;
+
+  select * into v_listing
+  from listing.listings
+  where id = v_listing_id;
+
+  select * into v_quote
+  from quote.quotes
+  where id = p_quote_id;
+
+  if not party.has_role(v_listing.shipper_org_id, array['shipper_admin']) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+  if v_quote.carrier_org_id = v_listing.shipper_org_id then
+    raise exception 'self_quote_forbidden' using errcode = 'P0001';
+  end if;
+  if v_listing.status <> 'open' then
+    raise exception 'invalid_transition: % -> booked', v_listing.status
+      using errcode = 'P0001';
+  end if;
+  if v_listing.expires_at <= now() then
+    raise exception 'listing_expired' using errcode = 'P0001';
+  end if;
+  if v_quote.status <> 'submitted' then
+    raise exception 'invalid_transition: % -> accepted', v_quote.status
+      using errcode = 'P0001';
+  end if;
+  if v_quote.valid_until <= now() then
+    raise exception 'quote_expired' using errcode = 'P0001';
+  end if;
+
+  select * into v_shipper
+  from party.organizations
+  where id = v_listing.shipper_org_id;
+
+  select * into v_carrier
+  from party.organizations
+  where id = v_quote.carrier_org_id;
+
+  v_snapshot := jsonb_build_object(
+    'snapshot_version', 1,
+    'terms_version', '1',
+    'listing_id', v_listing.id,
+    'quote_id', v_quote.id,
+    'price_vnd', v_quote.price_vnd,
+    'vehicle_id', v_quote.vehicle_id,
+    'payer_org_id', v_listing.shipper_org_id,
+    'shipper', jsonb_build_object(
+      'organization_id', v_shipper.id,
+      'name', v_shipper.name,
+      'tax_code', v_shipper.tax_code
+    ),
+    'carrier', jsonb_build_object(
+      'organization_id', v_carrier.id,
+      'name', v_carrier.name,
+      'tax_code', v_carrier.tax_code
+    ),
+    'pickup_province', v_listing.pickup_province,
+    'dropoff_province', v_listing.dropoff_province,
+    'pickup_window', v_listing.pickup_window::text,
+    'cargo_type', v_listing.cargo_type,
+    'weight_kg', v_listing.weight_kg,
+    'requires_temp', v_listing.requires_temp,
+    'temp_min_c', v_listing.temp_min_c,
+    'temp_max_c', v_listing.temp_max_c,
+    'vehicle_type', v_listing.vehicle_type,
+    'mode', v_listing.mode
+  );
+  v_sha := encode(
+    extensions.digest(convert_to(v_snapshot::text, 'UTF8'), 'sha256'),
+    'hex'
+  );
+
+  update listing.listings
+     set status = 'booked',
+         updated_at = now()
+   where id = v_listing.id;
+
+  update quote.quotes
+     set status = 'accepted',
+         updated_at = now()
+   where id = v_quote.id;
+
+  update quote.quotes
+     set status = 'rejected',
+         updated_at = now()
+   where listing_id = v_listing.id
+     and id <> v_quote.id
+     and status = 'submitted';
+
+  insert into booking.bookings (
+    listing_id,
+    quote_id,
+    shipper_org_id,
+    carrier_org_id,
+    payer_org_id,
+    price_vnd,
+    status,
+    contract_snapshot,
+    contract_sha256
+  )
+  values (
+    v_listing.id,
+    v_quote.id,
+    v_listing.shipper_org_id,
+    v_quote.carrier_org_id,
+    v_listing.shipper_org_id,
+    v_quote.price_vnd,
+    'pending_confirm',
+    v_snapshot,
+    v_sha
+  )
+  returning * into v_booking;
+
+  insert into booking.confirmation_codes (booking_id, side)
+  values
+    (v_booking.id, 'shipper'),
+    (v_booking.id, 'carrier');
+
+  insert into outbox.events (aggregate, aggregate_id, type, payload)
+  values
+    (
+      'booking',
+      v_booking.id,
+      'booking.otp_requested',
+      jsonb_build_object('booking_id', v_booking.id, 'side', 'shipper')
+    ),
+    (
+      'booking',
+      v_booking.id,
+      'booking.otp_requested',
+      jsonb_build_object('booking_id', v_booking.id, 'side', 'carrier')
+    );
+
+  return v_booking;
+end;
+$$;
+
+create function api.confirm_booking(p_booking_id uuid, p_otp text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_listing_id uuid;
+  v_quote_id uuid;
+  v_booking booking.bookings;
+  v_code booking.confirmation_codes;
+  v_side text;
+  v_shipper boolean;
+  v_carrier boolean;
+  v_attempts integer;
+  v_result text;
+begin
+  select listing_id, quote_id
+    into v_listing_id, v_quote_id
+  from booking.bookings
+  where id = p_booking_id;
+
+  if not found then
+    raise exception 'booking_not_found' using errcode = 'P0002';
+  end if;
+
+  perform 1
+  from listing.listings
+  where id = v_listing_id
+  for update;
+
+  perform 1
+  from quote.quotes
+  where id = v_quote_id
+  for update;
+
+  select * into v_booking
+  from booking.bookings
+  where id = p_booking_id
+  for update;
+
+  v_shipper := party.has_role(v_booking.shipper_org_id, array['shipper_admin']);
+  v_carrier := party.has_role(v_booking.carrier_org_id, array['carrier_admin']);
+  if v_shipper and v_carrier then
+    raise exception 'side_ambiguous' using errcode = 'P0001';
+  elsif v_shipper then
+    v_side := 'shipper';
+  elsif v_carrier then
+    v_side := 'carrier';
+  else
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  if v_booking.status <> 'pending_confirm' then
+    raise exception 'invalid_transition: % -> confirmed', v_booking.status
+      using errcode = 'P0001';
+  end if;
+  if v_side = 'shipper' and v_booking.shipper_confirmed_at is not null
+     or v_side = 'carrier' and v_booking.carrier_confirmed_at is not null then
+    raise exception 'already_confirmed' using errcode = 'P0001';
+  end if;
+
+  select * into v_code
+  from booking.confirmation_codes
+  where booking_id = p_booking_id
+    and side = v_side
+  for update;
+
+  if not found or v_code.code_hash is null then
+    return jsonb_build_object(
+      'result', 'otp_invalid',
+      'attempts_left', greatest(0, 5 - coalesce(v_code.attempts, 0)),
+      'booking', to_jsonb(v_booking)
+    );
+  end if;
+  if v_code.attempts >= 5 then
+    return jsonb_build_object(
+      'result', 'otp_locked',
+      'attempts_left', 0,
+      'booking', to_jsonb(v_booking)
+    );
+  end if;
+  if v_code.expires_at is null or v_code.expires_at <= now() then
+    raise exception 'otp_expired' using errcode = 'P0001';
+  end if;
+  if extensions.crypt(p_otp, v_code.code_hash) is distinct from v_code.code_hash then
+    update booking.confirmation_codes
+       set attempts = attempts + 1,
+           updated_at = now()
+     where id = v_code.id
+    returning attempts into v_attempts;
+
+    v_result := case when v_attempts >= 5 then 'otp_locked' else 'otp_invalid' end;
+    return jsonb_build_object(
+      'result', v_result,
+      'attempts_left', greatest(0, 5 - v_attempts),
+      'booking', to_jsonb(v_booking)
+    );
+  end if;
+
+  update booking.bookings
+     set shipper_confirmed_at = case
+           when v_side = 'shipper' then now()
+           else shipper_confirmed_at
+         end,
+         carrier_confirmed_at = case
+           when v_side = 'carrier' then now()
+           else carrier_confirmed_at
+         end,
+         updated_at = now()
+   where id = p_booking_id
+  returning * into v_booking;
+
+  if v_booking.shipper_confirmed_at is not null
+     and v_booking.carrier_confirmed_at is not null then
+    update booking.bookings
+       set status = 'confirmed',
+           updated_at = now()
+     where id = p_booking_id
+       and status = 'pending_confirm'
+    returning * into v_booking;
+
+    if found then
+      insert into outbox.events (aggregate, aggregate_id, type, payload)
+      values (
+        'booking',
+        v_booking.id,
+        'booking.confirmed',
+        jsonb_build_object(
+          'booking_id', v_booking.id,
+          'listing_id', v_booking.listing_id,
+          'quote_id', v_booking.quote_id
+        )
+      );
+      v_result := 'confirmed';
+    else
+      v_result := 'ok';
+    end if;
+  else
+    v_result := 'ok';
+  end if;
+
+  return jsonb_build_object(
+    'result', v_result,
+    'attempts_left', greatest(0, 5 - v_code.attempts),
+    'booking', to_jsonb(v_booking)
+  );
+end;
+$$;
+
+create or replace function api.get_counterparty_contact(p_booking_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_booking booking.bookings;
+  v_counterparty uuid;
+  v_shipper boolean;
+  v_carrier boolean;
+  v_contact jsonb;
+begin
+  select * into v_booking
+  from booking.bookings
+  where id = p_booking_id;
+
+  if not found then
+    raise exception 'booking_not_found' using errcode = 'P0002';
+  end if;
+
+  v_shipper := party.has_role(
+    v_booking.shipper_org_id,
+    array['shipper_admin', 'shipper_member']
+  );
+  v_carrier := party.has_role(
+    v_booking.carrier_org_id,
+    array['carrier_admin', 'dispatcher']
+  );
+  if v_shipper and v_carrier then
+    raise exception 'side_ambiguous' using errcode = 'P0001';
+  elsif v_shipper then
+    v_counterparty := v_booking.carrier_org_id;
+  elsif v_carrier then
+    v_counterparty := v_booking.shipper_org_id;
+  else
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  if v_booking.status not in (
+    'confirmed', 'in_progress', 'delivered', 'disputed', 'settled'
+  ) then
+    raise exception 'contact_hidden' using errcode = 'P0001';
+  end if;
+
+  select jsonb_build_object(
+    'organization_id', org.id,
+    'name', org.name,
+    'contacts', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'contact_name', contact.contact_name,
+          'phone', contact.phone,
+          'email', contact.email
+        )
+        order by contact.created_at, contact.id
+      )
+      from party.organization_contacts as contact
+      where contact.organization_id = org.id
+    ), '[]'::jsonb),
+    'stops', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'seq', stop.seq,
+          'province', stop.province,
+          'commune', stop.commune,
+          'address_detail', stop.address_detail
+        )
+        order by stop.seq
+      )
+      from listing.listing_stops as stop
+      where stop.listing_id = v_booking.listing_id
+    ), '[]'::jsonb)
+  )
+    into v_contact
+  from party.organizations as org
+  where org.id = v_counterparty;
+
+  return v_contact;
+end;
+$$;
+
+
+revoke all on function api.confirm_booking(uuid, text) from public, anon;
+grant execute on function api.confirm_booking(uuid, text) to authenticated;
+
+drop extension if exists dblink;
